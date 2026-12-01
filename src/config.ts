@@ -31,7 +31,7 @@ export function parseConfig(): ServerConfig {
     .option('brain', {
       type: 'boolean',
       description: 'Let players talk to the bot directly via a local Ollama model',
-      default: true
+      default: false
     })
     .option('ollama-url', {
       type: 'string',
@@ -55,7 +55,7 @@ export function parseConfig(): ServerConfig {
     host: String(argv.host),
     port: Number(argv.port),
     username: String(argv.username),
-    brain: argv.brain !== false,
+    brain: argv.brain === true,
     ollamaUrl: String(argv['ollama-url'] ?? 'http://localhost:11434'),
     model: String(argv.model ?? 'qwen3:8b'),
     brainPort: Number(argv['brain-port'] ?? 3456),

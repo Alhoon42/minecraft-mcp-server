@@ -440,8 +440,11 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
       (async () => {
         try {
           let misses = 0;
-          while (job.dug < target && !job.stopRequested && misses < 3) {
-            const found = bot.findBlocks({ point: bot.entity.position, matching: ids, maxDistance, count: 64 });
+          const skippedAt = new Set<string>();
+          while (job.dug < target && !job.stopRequested && misses < 6) {
+            // Leave alone anything in the base (stone-brick ring) or already given up on
+            const found = bot.findBlocks({ point: bot.entity.position, matching: ids, maxDistance, count: 128 })
+              .filter(p => !skippedAt.has(`${p.x},${p.y},${p.z}`) && !insideBrickRing(bot, p));
             if (found.length === 0) {
               misses++;
               job.message = 'No more found nearby';
@@ -462,7 +465,7 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
             job.message = `Mining ${bot.blockAt(pos)?.name} at (${pos.x}, ${pos.y}, ${pos.z})`;
             const before = job.dug;
             await digOne(bot, pos, job, true);
-            if (job.dug === before) misses++;
+            if (job.dug === before) { misses++; skippedAt.add(`${pos.x},${pos.y},${pos.z}`); }
             else misses = 0;
             await collectNearbyDrops(bot, 5);
           }
