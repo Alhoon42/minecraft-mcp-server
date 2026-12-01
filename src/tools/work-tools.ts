@@ -443,6 +443,235 @@ function startJob(name: string): JobState {
   return currentJob;
 }
 
+
+// =====================================================================================
+// Mining trips: an orderly mine instead of burrowing towards the nearest ore.
+//  1. Start where he is. Pick a compass direction away from base.
+//  2. Dig a straight 2-high staircase at 45 degrees down to the right level for the ore.
+//  3. Strip-mine at that level: straight 24-block tunnels, 90-degree turns, parallel strips
+//     3 apart. Only mine ore that shows in the tunnel walls/floor/ceiling (and the rest of
+//     that vein once it's exposed).
+//  4. Every step is remembered. To come back he walks the same route in reverse.
+// Base rules, no straight-down, lava/water checks all apply.
+// =====================================================================================
+
+const ORE_LEVEL: Record<string, number> = {
+  diamond: -58, redstone: -58, gold: -16, lapis: 0, iron: 16, copper: 48, emerald: 100, coal: 40,
+};
+const AIRISH = new Set(['air', 'cave_air', 'void_air', 'torch', 'wall_torch', 'short_grass', 'tall_grass']);
+const DIRS: [number, number][] = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // E, S, W, N
+
+type StepResult = 'ok' | 'blocked' | 'danger';
+
+/** Can this block be dug as part of the mine? (not base, not protected, not next to lava/water) */
+function mineable(bot: mineflayer.Bot, pos: Vec3): StepResult {
+  const b = bot.blockAt(pos);
+  if (!b) return 'blocked';
+  if (AIRISH.has(b.name)) return 'ok';
+  if (b.name === 'lava' || b.name === 'water') return 'danger';
+  if (UNBREAKABLE.has(b.name) || isProtected(b.name) || insideBrickRing(bot, pos)) return 'blocked';
+  if (touchesDanger(bot, pos)) return 'danger';
+  return 'ok';
+}
+
+async function clearBlock(bot: mineflayer.Bot, pos: Vec3): Promise<boolean> {
+  const b = bot.blockAt(pos);
+  if (!b || AIRISH.has(b.name)) return true;
+  try {
+    await equipBestTool(bot, b);
+    await bot.dig(b, true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Dig the given blocks (if safe) and step to `next`. */
+async function tunnelStep(bot: mineflayer.Bot, next: Vec3, clear: Vec3[]): Promise<StepResult> {
+  for (const p of clear) {
+    const m = mineable(bot, p);
+    if (m !== 'ok') return m;
+  }
+  // Floor under the next step: fill a small gap with cobblestone, refuse a big drop
+  const floorPos = next.offset(0, -1, 0);
+  const floor = bot.blockAt(floorPos);
+  if (floor && (floor.name === 'lava' || floor.name === 'water')) return 'danger';
+  for (const p of clear) if (!(await clearBlock(bot, p))) return 'blocked';
+  if (floor && AIRISH.has(floor.name)) {
+    if (dropBelow(bot, floorPos) > 2) return 'blocked';
+    const filler = bot.inventory.items().find(i => ['cobblestone', 'cobbled_deepslate', 'dirt', 'stone'].includes(i.name));
+    const support = bot.blockAt(floorPos.offset(0, -1, 0));
+    if (filler && support && !AIRISH.has(support.name)) {
+      try { await bot.equip(filler, 'hand'); await bot.placeBlock(support, new Vec3(0, 1, 0)); } catch { /* walk anyway */ }
+    }
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const movements: any = (bot.pathfinder as any).movements;
+  if (movements) movements.canDig = false;
+  try {
+    await withTimeout(bot.pathfinder.goto(new goals.GoalBlock(next.x, next.y, next.z)), 8000, bot);
+    return 'ok';
+  } catch {
+    return 'blocked';
+  }
+}
+
+/** Mine target ore touching the tunnel around `at` (and follow the vein a few blocks). */
+async function mineVisibleOre(bot: mineflayer.Bot, at: Vec3, ids: Set<number>, job: JobState, target: number): Promise<void> {
+  for (let round = 0; round < 12 && job.dug < target && !job.stopRequested; round++) {
+    // ore blocks within reach that touch an open (air) block = visible from the tunnel
+    const eye = bot.entity.position.offset(0, 1.6, 0);
+    let found: Vec3 | null = null;
+    for (let dx = -3; dx <= 3 && !found; dx++) for (let dy = -2; dy <= 3 && !found; dy++) for (let dz = -3; dz <= 3 && !found; dz++) {
+      const p = at.offset(dx, dy, dz);
+      const b = bot.blockAt(p);
+      if (!b || !ids.has(b.type)) continue;
+      if (eye.distanceTo(p.offset(0.5, 0.5, 0.5)) > 4.4) continue;
+      const exposed = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+        .some(([ox, oy, oz]) => AIRISH.has(bot.blockAt(p.offset(ox, oy, oz))?.name ?? ''));
+      if (exposed && mineable(bot, p) === 'ok') found = p;
+    }
+    if (!found) return;
+    const b = bot.blockAt(found)!;
+    try {
+      await equipBestTool(bot, b);
+      await bot.dig(b, true);
+      job.dug++;
+    } catch { return; }
+    // pick up the drop (it's right by the tunnel)
+    await sleep(350);
+    const drops = Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && e.position.distanceTo(found!) <= 3);
+    for (const d of drops.slice(0, 3)) {
+      try { await withTimeout(bot.pathfinder.goto(new goals.GoalNear(d.position.x, d.position.y, d.position.z, 1)), 5000, bot); } catch { /* fine */ }
+    }
+  }
+}
+
+/** Walk the remembered route back to where the trip started. */
+async function walkRouteBack(bot: mineflayer.Bot, route: Vec3[]): Promise<boolean> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const movements: any = (bot.pathfinder as any).movements;
+  let fails = 0;
+  for (let i = route.length - 1; i >= 0; i -= 2) {
+    const p = route[i];
+    if (movements) movements.canDig = false;
+    try {
+      await withTimeout(bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 1)), 10000, bot);
+      fails = 0;
+    } catch {
+      // something blocks the way back (gravel fell?): dig through just this step
+      if (movements) movements.canDig = true;
+      try { await withTimeout(bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 1)), 15000, bot); fails = 0; }
+      catch { if (++fails >= 4) return false; }
+      finally { if (movements) movements.canDig = false; }
+    }
+  }
+  return true;
+}
+
+function countItems(bot: mineflayer.Bot): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const i of bot.inventory.items()) m.set(i.name, (m.get(i.name) ?? 0) + i.count);
+  return m;
+}
+
+async function mineTrip(bot: mineflayer.Bot, job: JobState, oreKind: string, ids: Set<number>, target: number): Promise<void> {
+  const start = bot.entity.position.floored();
+  const route: Vec3[] = [start];
+  const before = countItems(bot);
+  const levelY = ORE_LEVEL[oreKind] ?? start.y;
+  // Direction: away from base
+  let di = 0;
+  if (home) {
+    const away = start.minus(home);
+    di = Math.abs(away.x) >= Math.abs(away.z) ? (away.x >= 0 ? 0 : 2) : (away.z >= 0 ? 1 : 3);
+  }
+  let reason = '';
+  const MAX_STEPS = 500;
+
+  const stopCheck = (): string => {
+    if (job.stopRequested) return 'you stopped me';
+    if (job.dug >= target) return 'done';
+    if (bot.health <= 8) return 'low health';
+    if (inventoryFull(bot)) return 'bag full';
+    if (!bot.inventory.items().some(i => i.name.endsWith('_pickaxe'))) return 'no pickaxe left';
+    if (route.length > MAX_STEPS) return 'gone far enough';
+    return '';
+  };
+
+  try {
+    // ---- 1. Staircase down (or up) to the ore's level ----
+    bot.chat(`Heading down to Y ${levelY} for ${oreKind}.`);
+    let turns = 0;
+    while (!reason && Math.abs(bot.entity.position.floored().y - levelY) > 1) {
+      while (isFighting() && !job.stopRequested) await sleep(300);
+      reason = stopCheck(); if (reason && reason !== 'done') break; reason = '';
+      const cur = bot.entity.position.floored();
+      const [dx, dz] = DIRS[di % 4];
+      const down = cur.y > levelY;
+      const next = cur.offset(dx, down ? -1 : 1, dz);
+      const clear = down ? [next, next.offset(0, 1, 0), next.offset(0, 2, 0)] : [cur.offset(0, 2, 0), next, next.offset(0, 1, 0)];
+      job.message = `Digging stairs, now at Y ${cur.y}`;
+      const r = await tunnelStep(bot, next, clear);
+      if (r === 'ok') { route.push(next); turns = 0; await mineVisibleOre(bot, next, ids, job, target); }
+      else {
+        if (r === 'danger' && turns === 0) bot.chat('Lava or water ahead, turning.');
+        di++; if (++turns >= 4) { reason = 'boxed in on the way down'; break; }
+      }
+      if (job.dug >= target) break;
+    }
+
+    // ---- 2. Strip mine: 24 straight, step 3 sideways, 24 back, ... ----
+    const side = (di + 1) % 4;
+    let forward = di % 4;
+    let fruitless = 0;
+    while (!reason) {
+      const routeBefore = route.length;
+      for (const [len, d] of [[24, forward], [3, side]] as [number, number][]) {
+        let n = 0, blockedTimes = 0;
+        while (n < len) {
+          while (isFighting() && !job.stopRequested) await sleep(300);
+          reason = stopCheck(); if (reason) break;
+          const cur = bot.entity.position.floored();
+          const [dx, dz] = DIRS[d];
+          const next = cur.offset(dx, 0, dz);
+          job.message = `Strip mining at Y ${cur.y} (${job.dug}/${target})`;
+          const r = await tunnelStep(bot, next, [next, next.offset(0, 1, 0)]);
+          if (r !== 'ok') {
+            if (r === 'danger') bot.chat('Lava or water ahead, going round.');
+            if (++blockedTimes >= 2) break; // give up this leg, carry on with the next one
+            continue;
+          }
+          route.push(next); n++;
+          await mineVisibleOre(bot, next, ids, job, target);
+        }
+        if (reason) break;
+      }
+      forward = (forward + 2) % 4; // come back along the next strip
+      if (route.length === routeBefore) { if (++fruitless >= 3 && !reason) reason = 'boxed in, nowhere left to tunnel'; }
+      else fruitless = 0;
+    }
+  } catch (e) {
+    reason = `error: ${String(e).slice(0, 80)}`;
+  }
+
+  // ---- 3. Walk the same way back ----
+  if (reason !== 'you stopped me') {
+    job.message = `Walking back (${reason})`;
+    bot.chat(`Coming back (${reason === 'done' ? 'got them all' : reason}).`);
+    const ok = await walkRouteBack(bot, route);
+    if (!ok) bot.chat("I couldn't retrace my whole route back. Come and find me?");
+  }
+  const after = countItems(bot);
+  const got: string[] = [];
+  for (const [name, n] of after) {
+    const diff = n - (before.get(name) ?? 0);
+    if (diff > 0 && !['cobblestone', 'cobbled_deepslate', 'dirt', 'gravel', 'tuff', 'andesite', 'diorite', 'granite', 'stone', 'deepslate'].includes(name)) got.push(`${diff} ${name}`);
+  }
+  job.message = `${reason === 'done' ? 'Finished' : 'Stopped: ' + reason}. Mined ${job.dug}, picked up ${got.join(', ') || 'nothing useful'}.`;
+  bot.chat(job.message);
+}
+
 export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer.Bot): void {
   factory.registerTool(
     "toss-item",
@@ -568,7 +797,7 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
 
   factory.registerTool(
     "mine-ore",
-    "Start a background job that finds and mines a block type nearby (e.g. coal_ore, iron_ore, deepslate_diamond_ore) until it has mined the target number or runs out. Picks up drops and always uses the best tool.",
+    "Go on a mining trip for an ore (e.g. 'coal', 'iron', 'diamond'): digs a straight staircase down to the right level, strip-mines in straight tunnels taking ore it finds in the walls, then walks back the same way. Background job; check with work-status.",
     {
       blockType: z.string().describe("Block to mine, e.g. 'coal_ore'. Use 'deepslate_' versions for deep ores."),
       alsoMine: z.array(z.string()).optional().describe("Other block types to count too, e.g. ['deepslate_coal_ore']"),
@@ -586,54 +815,25 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
       if (ids.length === 0) {
         return factory.createResponse(`Unknown block type: ${blockType}`);
       }
+      // Loose names: 'coal' / 'diamonds' -> the ore and its deepslate version
+      const kind = blockType.toLowerCase().replace(/^deepslate_/, '').replace(/_ore$/, '').replace(/s$/, '');
+      for (const n of [`${kind}_ore`, `deepslate_${kind}_ore`]) {
+        const id = mcData.blocksByName[n]?.id;
+        if (id !== undefined && !ids.includes(id)) ids.push(id);
+      }
+      if (!bot.inventory.items().some(i => i.name.endsWith('_pickaxe'))) {
+        return factory.createResponse("He hasn't got a pickaxe.");
+      }
+      if (inventoryFull(bot)) await tossJunk(bot, DEFAULT_KEEP);
       applyProtection(bot);
-      const job = startJob(`mine-ore ${names.join('/')} x${target}`);
-
+      const job = startJob(`mining trip: ${kind} x${target}`);
+      void maxDistance;
       (async () => {
         try {
-          let misses = 0;
-          const skippedAt = new Set<string>();
-          while (job.dug < target && !job.stopRequested && misses < 6) {
-            // Leave alone anything in the base (stone-brick ring) or already given up on
-            const found = bot.findBlocks({ point: bot.entity.position, matching: ids, maxDistance, count: 128 })
-              .filter(p => {
-                if (skippedAt.has(`${p.x},${p.y},${p.z}`)) return false;
-                if (insideBrickRing(bot, p)) { noticeBase(bot, p); return false; }
-                return true;
-              });
-            if (found.length === 0) {
-              misses++;
-              job.message = 'No more found nearby';
-              break;
-            }
-            // nearest first
-            found.sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position));
-            const pos = found[0];
-            if (inventoryFull(bot)) {
-              await tossJunk(bot, DEFAULT_KEEP);
-              if (inventoryFull(bot)) {
-                job.message = 'Paused: inventory full – went back to base';
-                bot.chat('My inventory is full! Heading back to base.');
-                await goHome(bot);
-                break;
-              }
-            }
-            job.message = `Mining ${bot.blockAt(pos)?.name} at (${pos.x}, ${pos.y}, ${pos.z})`;
-            const before = job.dug;
-            await digOne(bot, pos, job, true);
-            if (job.dug === before) { misses++; skippedAt.add(`${pos.x},${pos.y},${pos.z}`); }
-            else misses = 0;
-            await collectNearbyDrops(bot, 6, pos);
-          }
-          if (job.dug >= target) {
-            job.message = `Finished: mined ${job.dug}`;
-            bot.chat(`Done! Mined ${job.dug} ${blockType}.`);
-          } else if (!job.message.startsWith('Paused')) {
-            job.message = `Stopped after mining ${job.dug} (${job.message})`;
-          }
+          await mineTrip(bot, job, kind, new Set(ids), target);
         } catch (e) {
           job.message = `Error: ${e}`;
-          log('error', `mine-ore failed: ${e}`);
+          log('error', `mining trip failed: ${e}`);
         } finally {
           job.running = false;
         }
