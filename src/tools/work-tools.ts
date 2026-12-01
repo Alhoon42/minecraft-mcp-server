@@ -89,7 +89,11 @@ let lastBaseNotice = 0;
 export function noticeBase(bot: mineflayer.Bot, pos: Vec3): void {
   if (Date.now() - lastBaseNotice < 30000) return;
   lastBaseNotice = Date.now();
-  try { bot.chat(`Leaving (${pos.x}, ${pos.y}, ${pos.z}) alone: it's within ${BUFFER} blocks of the base (stone bricks or glass).`); } catch { /* ignore */ }
+  const farFromHome = !home || pos.distanceTo(home) > 64;
+  const msg = farFromHome
+    ? `Found stone bricks or glass at (${pos.x}, ${pos.y}, ${pos.z}), far from base. Could be a stronghold or ruin, so I'm leaving it alone.`
+    : `Leaving (${pos.x}, ${pos.y}, ${pos.z}) alone: it's within ${BUFFER} blocks of the base (stone bricks or glass).`;
+  try { bot.chat(msg); } catch { /* ignore */ }
 }
 
 /** Part of the base: inside a stone-brick ring, or within 3 blocks of stone bricks or glass. */
