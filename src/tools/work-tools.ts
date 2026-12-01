@@ -8,6 +8,9 @@ import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
 import { stopFollowing } from './extra-tools.js';
 import { isFighting } from './defense-tools.js';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 /*
  * Long-running "jobs" (dig-area, mine-ore) run in the background so the bot keeps
@@ -465,12 +468,16 @@ const TUNNEL_LENGTH = 100;
 type StepResult = 'ok' | 'blocked' | 'danger';
 
 /** Can this block be dug as part of the mine? (not base, not protected, not next to lava/water) */
+// Blocks of the planned mine stairwell: allowed even within 3 blocks of the base (the entrance
+// sits at the bottom of the player's stairs), but bricks, glass and protected blocks never.
+const minePathKeys = new Set<string>();
 function mineable(bot: mineflayer.Bot, pos: Vec3): StepResult {
   const b = bot.blockAt(pos);
   if (!b) return 'blocked';
   if (AIRISH.has(b.name)) return 'ok';
   if (b.name === 'lava' || b.name === 'water') return 'danger';
-  if (UNBREAKABLE.has(b.name) || isProtected(b.name) || insideBrickRing(bot, pos)) return 'blocked';
+  if (UNBREAKABLE.has(b.name) || isProtected(b.name) || b.name.endsWith('stone_bricks') || b.name.includes('glass')) return 'blocked';
+  if (!minePathKeys.has(`${pos.x},${pos.y},${pos.z}`) && insideBrickRing(bot, pos)) return 'blocked';
   if (touchesDanger(bot, pos)) return 'danger';
   return 'ok';
 }
@@ -576,78 +583,186 @@ function countItems(bot: mineflayer.Bot): Map<string, number> {
   return m;
 }
 
-async function mineTrip(bot: mineflayer.Bot, job: JobState, oreKind: string, ids: Set<number>, target: number): Promise<void> {
-  const start = bot.entity.position.floored();
-  const route: Vec3[] = [start];
-  const before = countItems(bot);
-  const levelY = ORE_LEVEL[oreKind] ?? start.y;
-  // Direction: away from base
-  let di = 0;
-  if (home) {
-    const away = start.minus(home);
-    di = Math.abs(away.x) >= Math.abs(away.z) ? (away.x >= 0 ? 0 : 2) : (away.z >= 0 ? 1 : 3);
-  }
-  let reason = '';
-  const MAX_STEPS = 500;
+// ---------- The mine: one stairwell with landings, branches off the landings ----------
+// Stairwell from the entrance down (1 down, 1 forward), with a 2-block flat landing at each
+// level below. Branches go at 90 degrees from a landing for up to 100 blocks, then he turns
+// round and comes back. Ore seen within 32 blocks of a branch (and within 3 blocks up/down)
+// gets its own short side tunnel, then he returns to the branch. Everything is retraced home.
+const LANDINGS = [16, -4, -24, -44, -58];
+const LANDING_FOR: Record<string, number> = {
+  coal: 16, iron: 16, copper: 16, lapis: -4, gold: -24, redstone: -58, diamond: -58, emerald: 16,
+};
+interface MineState { entrance: { x: number; y: number; z: number }; dir: number; branches: Record<string, number> }
+const mineFile = path.join(os.homedir(), '.claudebot', 'mine.json');
+let mine: MineState | null = null;
+try { mine = JSON.parse(fs.readFileSync(mineFile, 'utf8')) as MineState; } catch { mine = null; }
+if (!mine) mine = { entrance: { x: -379, y: 29, z: 55 }, dir: 3, branches: {} }; // player's chosen entrance
+function saveMine(): void {
+  try { fs.mkdirSync(path.dirname(mineFile), { recursive: true }); fs.writeFileSync(mineFile, JSON.stringify(mine, null, 2)); }
+  catch (e) { log('warn', `could not save mine: ${e}`); }
+}
 
+/** Every block of the stairwell path, from the entrance down to `toY` (landing positions marked). */
+function stairPath(toY: number): { pos: Vec3; landing: boolean }[] {
+  const m = mine!;
+  const [dx, dz] = DIRS[m.dir];
+  const out: { pos: Vec3; landing: boolean }[] = [];
+  let p = new Vec3(m.entrance.x, m.entrance.y, m.entrance.z);
+  while (p.y > toY) {
+    p = p.offset(dx, -1, dz);
+    out.push({ pos: p, landing: false });
+    if (LANDINGS.includes(p.y)) {
+      p = p.offset(dx, 0, dz); out.push({ pos: p, landing: true });
+      if (p.y === toY) break;
+      p = p.offset(dx, 0, dz); out.push({ pos: p, landing: false });
+    }
+  }
+  return out;
+}
+
+/** Dig a straight tunnel to the ore (same level), mine it and its vein, then come back. */
+async function sideTrip(bot: mineflayer.Bot, ore: Vec3, ids: Set<number>, job: JobState, target: number): Promise<void> {
+  const back: Vec3[] = [bot.entity.position.floored()];
+  for (let i = 0; i < 40 && !job.stopRequested; i++) {
+    const cur = bot.entity.position.floored();
+    const hx = ore.x - cur.x, hz = ore.z - cur.z;
+    if (Math.abs(hx) + Math.abs(hz) <= 2) break;
+    const step = Math.abs(hx) >= Math.abs(hz) ? new Vec3(Math.sign(hx), 0, 0) : new Vec3(0, 0, Math.sign(hz));
+    const next = cur.plus(step);
+    const r = await tunnelStep(bot, next, [next, next.offset(0, 1, 0)]);
+    if (r !== 'ok') break; // lava, water or something protected: give up on this one
+    back.push(next);
+  }
+  // Mine the ore and its vein from here (within reach)
+  for (let round = 0; round < 8 && job.dug < target; round++) {
+    const eye = bot.entity.position.offset(0, 1.6, 0);
+    const near = bot.findBlocks({ matching: [...ids], maxDistance: 5, count: 16 })
+      .filter(p => eye.distanceTo(p.offset(0.5, 0.5, 0.5)) <= 4.4 && mineable(bot, p) === 'ok');
+    if (near.length === 0) break;
+    const b = bot.blockAt(near[0]);
+    if (!b) break;
+    try { await equipBestTool(bot, b); await bot.dig(b, true); job.dug++; } catch { break; }
+    await sleep(350);
+    for (const d of Object.values(bot.entities).filter(e => e && e.name === 'item' && e.position && e.position.distanceTo(near[0]) <= 3).slice(0, 3)) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mv: any = (bot.pathfinder as any).movements;
+      if (mv) mv.canDig = true;
+      try { await withTimeout(bot.pathfinder.goto(new goals.GoalNear(d.position.x, d.position.y, d.position.z, 1)), 6000, bot); } catch { /* fine */ }
+      finally { if (mv) mv.canDig = false; }
+    }
+  }
+  await walkRouteBack(bot, back);
+}
+
+async function mineTrip(bot: mineflayer.Bot, job: JobState, oreKind: string, ids: Set<number>, target: number): Promise<void> {
+  const m = mine!;
+  const before = countItems(bot);
+  const levelY = LANDING_FOR[oreKind] ?? 16;
+  const homeRoute: Vec3[] = [];
+  let reason = '';
   const stopCheck = (): string => {
     if (job.stopRequested) return 'you stopped me';
     if (job.dug >= target) return 'done';
     if (bot.health <= 8) return 'low health';
-    if (inventoryFull(bot)) return 'bag full';
+    if (inventoryFull(bot)) { return 'bag full'; }
     if (!bot.inventory.items().some(i => i.name.endsWith('_pickaxe'))) return 'no pickaxe left';
-    if (route.length > MAX_STEPS) return 'gone far enough';
     return '';
   };
 
   try {
-    // ---- 1. Staircase down (or up) to the ore's level ----
-    bot.chat(`Heading down to Y ${levelY} for ${oreKind}.`);
-    let turns = 0;
-    while (!reason && Math.abs(bot.entity.position.floored().y - levelY) > 1) {
+    // ---- 0. Walk to the mine entrance ----
+    const entrance = new Vec3(m.entrance.x, m.entrance.y, m.entrance.z);
+    job.message = 'Walking to the mine entrance';
+    {
+      // Walk there without breaking anything (the entrance is at the bottom of the player's stairs)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mv: any = (bot.pathfinder as any).movements;
+      if (mv) mv.canDig = false;
+      try { await withTimeout(bot.pathfinder.goto(new goals.GoalNear(entrance.x, entrance.y, entrance.z, 1)), 120000, bot); }
+      catch { reason = "couldn't walk to the mine entrance without breaking anything"; throw new Error(reason); }
+    }
+    homeRoute.push(entrance);
+
+    // ---- 1. Down the stairwell (digging any part not dug yet) ----
+    bot.chat(`Going down the mine to Y ${levelY} for ${oreKind}.`);
+    const stairs = stairPath(levelY);
+    for (const st of stairs) for (let h = 0; h < 3; h++) minePathKeys.add(`${st.pos.x},${st.pos.y + h},${st.pos.z}`);
+    let landing: Vec3 | null = null;
+    for (let i = 0; i < stairs.length; i++) {
       while (isFighting() && !job.stopRequested) await sleep(300);
       reason = stopCheck(); if (reason && reason !== 'done') break; reason = '';
-      const cur = bot.entity.position.floored();
-      const [dx, dz] = DIRS[di % 4];
-      const down = cur.y > levelY;
-      const next = cur.offset(dx, down ? -1 : 1, dz);
-      const clear = down ? [next, next.offset(0, 1, 0), next.offset(0, 2, 0)] : [cur.offset(0, 2, 0), next, next.offset(0, 1, 0)];
-      job.message = `Digging stairs, now at Y ${cur.y}`;
-      const r = await tunnelStep(bot, next, clear);
-      if (r === 'ok') { route.push(next); turns = 0; await mineVisibleOre(bot, next, ids, job, target); }
-      else if (r === 'danger') { reason = 'lava or water on the way down'; break; }
-      else { di++; if (++turns >= 4) { reason = 'boxed in on the way down'; break; } }
-      if (job.dug >= target) break;
+      const { pos, landing: isLanding } = stairs[i];
+      const prev = i === 0 ? entrance : stairs[i - 1].pos;
+      const goingDown = pos.y < prev.y;
+      job.message = `Stairwell, Y ${pos.y}`;
+      const clear = goingDown ? [pos, pos.offset(0, 1, 0), pos.offset(0, 2, 0)] : [pos, pos.offset(0, 1, 0)];
+      const r = await tunnelStep(bot, pos, clear);
+      if (r === 'danger') { reason = `lava or water in the stairwell at Y ${pos.y}`; break; }
+      if (r !== 'ok') { reason = `something in the way of the stairwell at Y ${pos.y}`; break; }
+      homeRoute.push(pos);
+      if (isLanding && pos.y === levelY) landing = pos;
     }
+    if (!reason && !landing) reason = "couldn't reach the landing";
 
-    // ---- 2. One straight tunnel, up to 100 blocks, taking ore he can see ----
-    if (!reason) {
-      const [dx, dz] = DIRS[di % 4];
-      let n = 0;
-      while (!reason && n < TUNNEL_LENGTH) {
+    // ---- 2. A branch at 90 degrees from the landing, up to 100 blocks, then back ----
+    if (!reason && landing) {
+      const key = String(levelY);
+      const k = m.branches[key] ?? 0;
+      m.branches[key] = k + 1; saveMine();
+      const side = k % 2 === 0 ? (m.dir + 1) % 4 : (m.dir + 3) % 4;
+      const offset = 3 * Math.floor(k / 2); // later branches run parallel, 3 blocks further back
+      const [bdx, bdz] = DIRS[side];
+      const [ddx, ddz] = DIRS[m.dir];
+      const branchRoute: Vec3[] = [landing];
+      // short connector back along the stairwell direction, so each branch is fresh rock
+      for (let i = 0; i < offset && !reason; i++) {
+        const cur = bot.entity.position.floored();
+        const next = cur.offset(-ddx, 0, -ddz);
+        const r = await tunnelStep(bot, next, [next, next.offset(0, 1, 0)]);
+        if (r !== 'ok') { reason = r === 'danger' ? 'lava or water' : 'blocked'; break; }
+        branchRoute.push(next);
+      }
+      bot.chat(`Starting branch ${k + 1} at Y ${levelY}.`);
+      const visited = new Set<string>();
+      for (let n = 0; n < TUNNEL_LENGTH && !reason; n++) {
         while (isFighting() && !job.stopRequested) await sleep(300);
         reason = stopCheck(); if (reason) break;
         const cur = bot.entity.position.floored();
-        const next = cur.offset(dx, 0, dz);
-        job.message = `Tunnelling at Y ${cur.y}: ${n}/${TUNNEL_LENGTH} blocks, ${job.dug}/${target} ore`;
+        const next = cur.offset(bdx, 0, bdz);
+        job.message = `Branch at Y ${levelY}: ${n}/${TUNNEL_LENGTH} blocks, ${job.dug}/${target} ore`;
         const r = await tunnelStep(bot, next, [next, next.offset(0, 1, 0)]);
         if (r === 'danger') { reason = 'lava or water ahead'; break; }
-        if (r !== 'ok') { reason = 'something in the way I mustn\'t break'; break; }
-        route.push(next); n++;
+        if (r !== 'ok') { reason = "something in the way I mustn't break"; break; }
+        branchRoute.push(next);
         await mineVisibleOre(bot, next, ids, job, target);
+        // every 4 blocks: any ore within 32 blocks (3 up/down)? short side tunnel to it
+        if (n % 4 === 0 && job.dug < target) {
+          const ore = bot.findBlocks({ matching: [...ids], maxDistance: 32, count: 64 })
+            .filter(p => Math.abs(p.y - next.y) <= 3 && !visited.has(`${p.x},${p.y},${p.z}`) && mineable(bot, p) === 'ok')
+            .sort((a, b) => a.distanceTo(next) - b.distanceTo(next))[0];
+          if (ore) {
+            visited.add(`${ore.x},${ore.y},${ore.z}`);
+            job.message = `Side tunnel to ore at ${ore.x}, ${ore.y}, ${ore.z}`;
+            await sideTrip(bot, ore, ids, job, target);
+            // make sure he's back on the branch
+            try { await withTimeout(bot.pathfinder.goto(new goals.GoalBlock(next.x, next.y, next.z)), 15000, bot); } catch { /* carry on */ }
+          }
+        }
       }
-      if (!reason) reason = `end of my ${TUNNEL_LENGTH}-block tunnel`;
+      if (!reason) reason = `end of the ${TUNNEL_LENGTH}-block branch`;
+      job.message = 'Walking back along the branch';
+      await walkRouteBack(bot, branchRoute);
     }
   } catch (e) {
-    reason = `error: ${String(e).slice(0, 80)}`;
+    reason = reason || `error: ${String(e).slice(0, 80)}`;
   }
 
-  // ---- 3. Walk the same way back ----
+  // ---- 3. Back up the stairwell to the entrance ----
   if (reason !== 'you stopped me') {
-    job.message = `Walking back (${reason})`;
-    bot.chat(`Coming back (${reason === 'done' ? 'got them all' : reason}).`);
-    const ok = await walkRouteBack(bot, route);
-    if (!ok) bot.chat("I couldn't retrace my whole route back. Come and find me?");
+    bot.chat(`Coming back up (${reason === 'done' ? 'got them all' : reason}).`);
+    job.message = `Walking back up the stairs (${reason})`;
+    const ok = await walkRouteBack(bot, homeRoute);
+    if (!ok) bot.chat("I couldn't get all the way back up. Come and find me?");
   }
   const after = countItems(bot);
   const got: string[] = [];
@@ -779,6 +894,33 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
       })();
 
       return factory.createResponse(`Started ${job.name}. It runs in the background; use work-status to check and stop-work to stop.`);
+    }
+  );
+
+  factory.registerTool(
+    "set-mine-entrance",
+    "Set the top of the mine stairwell. With no coordinates, uses where the nearest player is standing. Direction is the way the stairs go down (default: away from base).",
+    {
+      x: z.coerce.number().optional(), y: z.coerce.number().optional(), z: z.coerce.number().optional(),
+      direction: z.enum(['east', 'south', 'west', 'north']).optional(),
+    },
+    async ({ x, y, z: zz, direction }: { x?: number; y?: number; z?: number; direction?: 'east' | 'south' | 'west' | 'north' }) => {
+      const bot = getBot();
+      let pos: Vec3;
+      if (x !== undefined && y !== undefined && zz !== undefined) pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(zz));
+      else {
+        const pl = Object.values(bot.players).find(p => p.entity && p.username !== bot.username);
+        if (!pl?.entity) return factory.createResponse("I can't see you. Give me coordinates.");
+        pos = pl.entity.position.floored();
+      }
+      let dir = direction ? ['east', 'south', 'west', 'north'].indexOf(direction) : 0;
+      if (!direction && home) {
+        const away = pos.minus(home);
+        dir = Math.abs(away.x) >= Math.abs(away.z) ? (away.x >= 0 ? 0 : 2) : (away.z >= 0 ? 1 : 3);
+      }
+      mine = { entrance: { x: pos.x, y: pos.y, z: pos.z }, dir, branches: {} };
+      saveMine();
+      return factory.createResponse(`Mine entrance set at (${pos.x}, ${pos.y}, ${pos.z}), stairs heading ${['east', 'south', 'west', 'north'][dir]}.`);
     }
   );
 
