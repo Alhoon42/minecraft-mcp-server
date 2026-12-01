@@ -6,7 +6,7 @@ import { Vec3 } from 'vec3';
 import minecraftData from 'minecraft-data';
 import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
-import { applyProtection } from './work-tools.js';
+import { applyProtection, smartGoto } from './work-tools.js';
 import { resolvePlace, recordChest } from './places-tools.js';
 
 /*
@@ -24,19 +24,10 @@ let followTarget: string | null = null;
 
 async function gotoNear(bot: mineflayer.Bot, pos: Vec3, range: number, ms = 30000): Promise<void> {
   applyProtection(bot);
-  let id: ReturnType<typeof setTimeout> | null = null;
-  const p = bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, range));
-  const t = new Promise<never>((_, reject) => {
-    id = setTimeout(() => {
-      bot.pathfinder.stop();
-      reject(new Error('Could not get there in time'));
-    }, ms);
-  });
   try {
-    await Promise.race([p, t]);
-  } finally {
-    if (id) clearTimeout(id);
-    p.catch(() => {});
+    await smartGoto(bot, pos, range, Math.max(ms, 30000));
+  } catch {
+    throw new Error('Could not get there');
   }
 }
 

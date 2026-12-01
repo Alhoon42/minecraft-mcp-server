@@ -31,7 +31,7 @@ let home: Vec3 | null = new Vec3(-386, 54, 71);
 async function goHome(bot: mineflayer.Bot): Promise<void> {
   if (!home) return;
   try {
-    await withTimeout(bot.pathfinder.goto(new goals.GoalNear(home.x, home.y, home.z, 2)), 120000, bot);
+    await smartGoto(bot, home, 2, 120000);
     bot.chat('Back at base with a full bag!');
   } catch {
     bot.chat("My bag's full but I couldn't find my way back to base.");
@@ -121,6 +121,9 @@ export function applyProtection(bot: mineflayer.Bot): void {
     }
     // Only dig when asked: walking about never breaks blocks. Dig jobs allow it themselves.
     movements.canDig = false;
+    // Give the route planner longer, so long routes (e.g. via stairs) aren't cut short
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (bot.pathfinder as any).thinkTimeout = 15000;
     // Pathfinder must never break or place blocks inside a stone-brick ring either
     if (!movements.__ringHook) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -225,6 +228,44 @@ async function collectNearbyDrops(bot: mineflayer.Bot, radius: number): Promise<
   }
 }
 
+
+/**
+ * Walk to a spot. If the direct route fails and the spot is on another level, look for the
+ * player's stone-brick stairs within 20 blocks and use them (bottom/top nearest his level,
+ * then the end nearest the target level) before giving up. Never digs.
+ */
+export async function smartGoto(bot: mineflayer.Bot, target: Vec3, range: number, ms = 60000): Promise<void> {
+  const goal = () => new goals.GoalNear(target.x, target.y, target.z, range);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const movements: any = (bot.pathfinder as any).movements;
+  const prevDig = movements?.canDig;
+  if (movements) movements.canDig = false;
+  try {
+    const sameLevel = Math.abs(target.y - bot.entity.position.y) < 3;
+    try {
+      await withTimeout(bot.pathfinder.goto(goal()), sameLevel ? ms : Math.min(ms, 20000), bot);
+      return;
+    } catch (e) {
+      if (sameLevel) throw e;
+    }
+    const mcData = minecraftData(bot.version);
+    const ids = Object.values(mcData.blocksByName).filter(b => b.name.endsWith('stone_brick_stairs')).map(b => b.id);
+    const stairs = bot.findBlocks({ matching: ids, maxDistance: 20, count: 200 });
+    if (stairs.length === 0) throw new Error("Can't find a way there, and no stone-brick stairs nearby");
+    const me = bot.entity.position;
+    const byLevel = (y: number) => (a: Vec3, b: Vec3) =>
+      (Math.abs(a.y - y) - Math.abs(b.y - y)) || (a.distanceTo(me) - b.distanceTo(me));
+    const entry = [...stairs].sort(byLevel(me.y))[0];
+    const exit = stairs.filter(p => p.distanceTo(entry) <= 30).sort(byLevel(target.y))[0] ?? entry;
+    bot.chat('Taking the stairs.');
+    await withTimeout(bot.pathfinder.goto(new goals.GoalNear(entry.x, entry.y + 1, entry.z, 1)), 30000, bot);
+    await withTimeout(bot.pathfinder.goto(new goals.GoalNear(exit.x, exit.y + 1, exit.z, 1)), 45000, bot);
+    await withTimeout(bot.pathfinder.goto(goal()), ms, bot);
+  } finally {
+    if (movements) movements.canDig = prevDig;
+  }
+}
+
 async function withTimeout<T>(p: Promise<T>, ms: number, bot: mineflayer.Bot): Promise<T> {
   let id: ReturnType<typeof setTimeout> | null = null;
   const timeout = new Promise<never>((_, reject) => {
@@ -285,7 +326,7 @@ async function digOne(bot: mineflayer.Bot, pos: Vec3, job: JobState, allowDigPat
     const prevCanDig = movements ? movements.canDig : undefined;
     if (movements && !allowDigPath) movements.canDig = false;
     try {
-      await withTimeout(bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, 3)), 15000, bot);
+      await smartGoto(bot, pos, 3, 15000);
     } catch {
       // try again letting the pathfinder dig its own way
       if (movements) movements.canDig = true;

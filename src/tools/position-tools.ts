@@ -5,6 +5,7 @@ const { goals } = pathfinderPkg;
 import { Vec3 } from 'vec3';
 import { ToolFactory } from '../tool-factory.js';
 import { coerceCoordinates } from './coordinate-utils.js';
+import { smartGoto, applyProtection } from './work-tools.js';
 
 type Direction = 'forward' | 'back' | 'left' | 'right';
 
@@ -53,7 +54,9 @@ export function registerPositionTools(factory: ToolFactory, getBot: () => minefl
         });
       }
 
-      const gotoPromise = bot.pathfinder.goto(goal);
+      applyProtection(bot);
+      void goal;
+      const gotoPromise = smartGoto(bot, new Vec3(x, y, z), range, timeoutMs ?? 120000);
 
       try {
         if (timeoutPromise) {
