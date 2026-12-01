@@ -2,7 +2,7 @@ import mineflayer from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 const { pathfinder, Movements } = pathfinderPkg;
 import minecraftData from 'minecraft-data';
-import { applyProtection, stopEverything } from './tools/work-tools.js';
+import { applyProtection, stopEverything, isJobRunning, smartGoto } from './tools/work-tools.js';
 import { attachDefence } from './tools/defense-tools.js';
 
 const SUPPORTED_MINECRAFT_VERSION = '1.21.11';
@@ -76,6 +76,21 @@ export class BotConnection {
       bot.pathfinder.setMovements(defaultMove);
       applyProtection(bot);
       attachDefence(bot);
+      // Go to bed by himself when night falls (and he isn't busy), so nobody gets phantoms
+      let sleepTry = 0;
+      const nightTimer = setInterval(async () => {
+        try {
+          if (!bot.entity || bot.isSleeping || bot.time.isDay || isJobRunning()) return;
+          if (Date.now() - sleepTry < 60000) return;
+          sleepTry = Date.now();
+          const bed = bot.findBlock({ matching: b => !!b && b.name.endsWith('_bed'), maxDistance: 48 });
+          if (!bed) return;
+          await smartGoto(bot, bed.position, 2, 60000);
+          await bot.sleep(bed);
+          bot.chat('Night time, off to bed. Zzz');
+        } catch { /* try again in a minute */ }
+      }, 10000);
+      bot.on('end', () => clearInterval(nightTimer));
       // If he dies, stop the job (don't carry on with an empty bag) and say where it happened
       bot.on('death', () => {
         const p = bot.entity?.position?.floored();

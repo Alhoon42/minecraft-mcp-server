@@ -158,6 +158,8 @@ const UNBREAKABLE = new Set(['bedrock', 'barrier', 'end_portal_frame', 'command_
 const DANGER = new Set(['lava', 'water']);
 const DEFAULT_KEEP = ['_pickaxe', '_shovel', '_axe', '_sword', '_hoe', 'shears', 'torch', 'bread', 'cooked_', 'apple'];
 
+export function isJobRunning(): boolean { return !!currentJob?.running; }
+
 /** Stop everything at once: job, walking, digging, following. */
 export function stopEverything(bot: mineflayer.Bot): void {
   if (currentJob?.running) currentJob.stopRequested = true;
