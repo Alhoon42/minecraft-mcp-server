@@ -44,7 +44,7 @@ const DEFAULT_PROTECTED = ['stone_bricks', 'chest', 'trapped_chest', 'barrel', '
 const protectedNames: Set<string> = new Set(DEFAULT_PROTECTED);
 
 function isProtected(name: string): boolean {
-  return protectedNames.has(name) || name.endsWith('_bed') || name.endsWith('_door');
+  return protectedNames.has(name) || name.endsWith('_bed') || name.endsWith('_door') || name.includes('glass');
 }
 
 
