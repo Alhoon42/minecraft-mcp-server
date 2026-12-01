@@ -278,7 +278,7 @@ async function digWayThere(bot: mineflayer.Bot, target: Vec3, range: number, ms:
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const movements: any = (bot.pathfinder as any).movements;
   if (movements) movements.canDig = true;
-  bot.chat('No open way there, digging myself a path.');
+  // (no chat: digging a path is normal now)
   const until = Date.now() + Math.max(ms, 120000);
   try {
     for (let leg = 0; leg < 12 && Date.now() < until; leg++) {
@@ -309,8 +309,9 @@ export async function smartGoto(bot: mineflayer.Bot, target: Vec3, range: number
       await withTimeout(bot.pathfinder.goto(goal()), ms, bot);
       if (arrived(bot, target, range)) return;
       throw new Error(`Walk stopped short at ${fmt(bot.entity.position)}`);
-    } catch (e) {
-      if (sameLevel) throw e;
+    } catch {
+      // Same level and no open route: dig straight through (base rules still apply).
+      if (sameLevel) { await digWayThere(bot, target, range, ms); if (arrived(bot, target, range)) return; throw new Error(`Couldn't get there, I'm stuck at ${fmt(bot.entity.position)}`); }
     }
     const mcData = minecraftData(bot.version);
     const ids = Object.values(mcData.blocksByName).filter(b => b.name.endsWith('stone_brick_stairs')).map(b => b.id);
