@@ -85,15 +85,23 @@ function nearBaseBlocks(bot: mineflayer.Bot, pos: Vec3): boolean {
 }
 
 let lastBaseNotice = 0;
-/** Tell the player (at most every 30 s) that he left something alone because of the base. */
+/**
+ * Near base: stay quiet (it would happen all the time). Far from base: tell the player, because
+ * stone bricks or glass out in the wild could be a stronghold or ruin worth marking.
+ */
 export function noticeBase(bot: mineflayer.Bot, pos: Vec3): void {
+  if (home && pos.distanceTo(home) <= 64) return;
   if (Date.now() - lastBaseNotice < 30000) return;
   lastBaseNotice = Date.now();
-  const farFromHome = !home || pos.distanceTo(home) > 64;
-  const msg = farFromHome
-    ? `Found stone bricks or glass at (${pos.x}, ${pos.y}, ${pos.z}), far from base. Could be a stronghold or ruin, so I'm leaving it alone.`
-    : `Leaving (${pos.x}, ${pos.y}, ${pos.z}) alone: it's within ${BUFFER} blocks of the base (stone bricks or glass).`;
-  try { bot.chat(msg); } catch { /* ignore */ }
+  let hint = '';
+  outer: for (let dx = -5; dx <= 5; dx++) for (let dy = -5; dy <= 5; dy++) for (let dz = -5; dz <= 5; dz++) {
+    const n = bot.blockAt(pos.offset(dx, dy, dz))?.name ?? '';
+    if (n === 'end_portal_frame') { hint = ' There is an end portal frame here: this is a stronghold!'; break outer; }
+    if (!hint && (n === 'cracked_stone_bricks' || n === 'mossy_stone_bricks')) hint = ' Cracked or mossy stone bricks: probably a stronghold.';
+  }
+  try {
+    bot.chat(`Found stone bricks or glass at (${pos.x}, ${pos.y}, ${pos.z}), far from base, so I'm leaving it alone.${hint}`);
+  } catch { /* ignore */ }
 }
 
 /** Part of the base: inside a stone-brick ring, or within 3 blocks of stone bricks or glass. */
