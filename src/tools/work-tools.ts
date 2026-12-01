@@ -6,6 +6,7 @@ import { Vec3 } from 'vec3';
 import minecraftData from 'minecraft-data';
 import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
+import { stopFollowing } from './extra-tools.js';
 
 /*
  * Long-running "jobs" (dig-area, mine-ore) run in the background so the bot keeps
@@ -56,6 +57,8 @@ export function applyProtection(bot: mineflayer.Bot): void {
     for (const [name, block] of Object.entries(mcData.blocksByName)) {
       if (isProtected(name)) movements.blocksCantBreak.add((block as { id: number }).id);
     }
+    // Only dig when asked: walking about never breaks blocks. Dig jobs allow it themselves.
+    movements.canDig = false;
   } catch (e) {
     log('warn', `applyProtection failed: ${e}`);
   }
@@ -65,6 +68,16 @@ const TOOL_SUFFIXES = ['_pickaxe', '_shovel', '_axe', '_hoe', 'shears'];
 const UNBREAKABLE = new Set(['bedrock', 'barrier', 'end_portal_frame', 'command_block']);
 const DANGER = new Set(['lava', 'water']);
 const DEFAULT_KEEP = ['_pickaxe', '_shovel', '_axe', '_sword', '_hoe', 'shears', 'torch', 'bread', 'cooked_', 'apple'];
+
+/** Stop everything at once: job, walking, digging, following. */
+export function stopEverything(bot: mineflayer.Bot): void {
+  if (currentJob?.running) currentJob.stopRequested = true;
+  stopFollowing();
+  try { bot.pathfinder.stop(); } catch { /* ignore */ }
+  try { bot.pathfinder.setGoal(null); } catch { /* ignore */ }
+  try { bot.stopDigging(); } catch { /* ignore */ }
+  try { bot.clearControlStates(); } catch { /* ignore */ }
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -492,14 +505,13 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
 
   factory.registerTool(
     "stop-work",
-    "Stop the current background job",
+    "Stop everything straight away: the background job, walking, digging and following.",
     {},
     async () => {
       const bot = getBot();
-      if (!currentJob?.running) return factory.createResponse('No job is running.');
-      currentJob.stopRequested = true;
-      bot.pathfinder.stop();
-      return factory.createResponse(`Stopping ${currentJob.name} (dug ${currentJob.dug} so far)`);
+      const had = currentJob?.running ? `${currentJob.name} (dug ${currentJob.dug} so far)` : null;
+      stopEverything(bot);
+      return factory.createResponse(had ? `Stopped ${had} and everything else` : 'Stopped everything');
     }
   );
 }

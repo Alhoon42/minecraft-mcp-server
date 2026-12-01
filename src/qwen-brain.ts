@@ -3,6 +3,7 @@ import * as http from 'http';
 import { ZodType } from 'zod';
 import { ToolFactory } from './tool-factory.js';
 import { log } from './logger.js';
+import { stopEverything } from './tools/work-tools.js';
 
 /*
  * Qwen brain: lets the player talk to the bot directly, without Claude.
@@ -72,9 +73,24 @@ function sayInGame(bot: mineflayer.Bot | null | undefined, text: string): void {
   for (let i = 0; i < clean.length && i < 600; i += 240) bot.chat(clean.slice(i, i + 240));
 }
 
+// Short messages with a stop word ("stop", "okay stop", "Claude, stop it") stop everything at once
+function isStop(text: string): boolean {
+  const t = text.trim();
+  return t.split(/\s+/).length <= 5 && /\b(stop|cancel|halt|freeze|abort)\b/i.test(t);
+}
+
 export class QwenBrain {
   private history: Msg[] = [];
   private queue: Promise<unknown> = Promise.resolve();
+  private generation = 0;
+
+  /** Stop everything right now, including commands still waiting. */
+  emergencyStop(): void {
+    this.generation++;
+    const bot = this.getBot();
+    if (bot) stopEverything(bot);
+    sayInGame(bot, 'Stopped.');
+  }
   private enabled: boolean;
 
   constructor(
@@ -105,6 +121,7 @@ export class QwenBrain {
     const low = m.toLowerCase();
     if (low === 'brain off') { this.enabled = false; sayInGame(this.getBot(), 'Qwen brain off. Claude only now.'); return; }
     if (low === 'brain on') { this.enabled = true; sayInGame(this.getBot(), 'Qwen brain on. Talk to me!'); return; }
+    if (isStop(m)) { this.emergencyStop(); return; }
     if (!this.enabled || m.startsWith('/')) return;
     this.enqueue(username, m).catch(() => {});
   }
@@ -116,7 +133,8 @@ export class QwenBrain {
   private enqueue(player: string, text: string): Promise<string> {
     let firstSay: (t: string) => void = () => {};
     const replied = new Promise<string>(r => { firstSay = r; });
-    const job = this.queue.then(() => this.handle(player, text, firstSay));
+    const gen = this.generation;
+    const job = this.queue.then(() => gen === this.generation ? this.handle(player, text, firstSay, gen) : Promise.resolve(''));
     this.queue = job.catch(() => {});
     job.then(r => firstSay(r), () => firstSay(''));
     return replied;
@@ -188,7 +206,7 @@ ${buildToolList(this.factory)}`;
     }
   }
 
-  private async handle(player: string, text: string, onSay: (t: string) => void): Promise<string> {
+  private async handle(player: string, text: string, onSay: (t: string) => void, gen: number): Promise<string> {
     const bot = this.getBot();
     this.history.push({ role: 'user', content: `${player}: ${text}` });
     this.history = this.history.slice(-8);
@@ -212,6 +230,7 @@ ${buildToolList(this.factory)}`;
         const results: string[] = [];
         let needAnswer = false;
         for (const a of actions) {
+          if (gen !== this.generation) break; // "stop" was said
           const tool = this.factory.registry.get(a.command);
           if (!tool || !ALLOWED.includes(a.command)) {
             results.push(`${a.command}: not a command I have`);
@@ -277,7 +296,9 @@ ${buildToolList(this.factory)}`;
           const bot = this.getBot();
           player = Object.keys(bot?.players ?? {}).find(n => n !== bot?.username) ?? 'Player';
         }
-        const reply = text.trim() ? await this.enqueue(player, text.trim()) : '';
+        let reply = '';
+        if (isStop(text)) { this.emergencyStop(); reply = 'Stopped.'; }
+        else if (text.trim()) reply = await this.enqueue(player, text.trim());
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ reply }));
       });
