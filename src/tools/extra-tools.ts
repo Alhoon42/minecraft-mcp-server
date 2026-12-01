@@ -6,8 +6,8 @@ import { Vec3 } from 'vec3';
 import minecraftData from 'minecraft-data';
 import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
-import { applyProtection, itemQuery, matchesItem } from './work-tools.js';
-import { resolvePlace, recordChest, chestNearPlayer, chestColumn } from './places-tools.js';
+import { applyProtection } from './work-tools.js';
+import { resolvePlace, recordChest } from './places-tools.js';
 
 /*
  * Extra everyday commands: craft (reliable, uses a crafting table), chests,
@@ -15,11 +15,6 @@ import { resolvePlace, recordChest, chestNearPlayer, chestColumn } from './place
  */
 
 let followTimer: ReturnType<typeof setInterval> | null = null;
-
-export function stopFollowing(): void {
-  if (followTimer) clearInterval(followTimer);
-  followTimer = null;
-}
 let followTarget: string | null = null;
 
 async function gotoNear(bot: mineflayer.Bot, pos: Vec3, range: number, ms = 30000): Promise<void> {
@@ -86,10 +81,8 @@ export function registerExtraTools(factory: ToolFactory, getBot: () => mineflaye
     async ({ item, times = 1 }: { item: string; times?: number }) => {
       const bot = getBot();
       const mcData = minecraftData(bot.version);
-      const itemData = mcData.itemsByName[item] ?? mcData.itemsByName[itemQuery(item)]
-        ?? mcData.itemsByName[item.trim().toLowerCase().replace(/\s+/g, '_')];
+      const itemData = mcData.itemsByName[item];
       if (!itemData) return factory.createResponse(`Unknown item: ${item}`);
-      item = itemData.name;
 
       // Try 2x2 first if possible
       const handRecipes = bot.recipesFor(itemData.id, null, 1, null);
@@ -144,16 +137,12 @@ export function registerExtraTools(factory: ToolFactory, getBot: () => mineflaye
       count: z.coerce.number().int().positive().optional().describe("How many (default: all of that item)"),
       x: z.coerce.number().optional(), y: z.coerce.number().optional(), z: z.coerce.number().optional(),
       place: z.string().optional().describe("Named place, e.g. 'chest 1' (see save-place)"),
-      nearPlayer: z.boolean().optional().describe("Use the chest the player is standing on or next to"),
     },
-    async ({ itemName, count, x, y, z: zz, place, nearPlayer }: { itemName: string; count?: number; x?: number; y?: number; z?: number; place?: string; nearPlayer?: boolean }) => {
+    async ({ itemName, count, x, y, z: zz, place }: { itemName: string; count?: number; x?: number; y?: number; z?: number; place?: string }) => {
       const bot = getBot();
       let named: Vec3 | null = null;
-      if (nearPlayer) {
-        named = chestNearPlayer(bot);
-        if (!named) return factory.createResponse("I can't see a chest right next to you.");
-      } else if (place) {
-        named = resolvePlace(place, bot);
+      if (place) {
+        named = resolvePlace(place);
         if (!named) return factory.createResponse(`No place called "${place}". Use list-places.`);
       }
       const chestBlock = named
@@ -162,37 +151,29 @@ export function registerExtraTools(factory: ToolFactory, getBot: () => mineflaye
         ? bot.blockAt(new Vec3(x, y, zz))
         : findBlockByName(bot, ['chest', 'trapped_chest', 'barrel'], 32);
       if (!chestBlock) return factory.createResponse('No chest found nearby.');
-      // A named chest includes the chests stacked below it (sign over a column): fill top first
-      const column = named ? chestColumn(bot, chestBlock.position) : [chestBlock.position.clone()];
+      await gotoNear(bot, chestBlock.position, 2);
+      const chest = await bot.openContainer(chestBlock);
       const keep = ['_pickaxe', '_shovel', '_axe', '_sword', '_hoe', 'shears', 'torch', 'bread', 'cooked_', 'apple'];
-      const wanted = () => bot.inventory.items().filter(i =>
-        itemName === 'all' ? !keep.some(k => i.name.includes(k)) : matchesItem(i.name, itemName));
       let stored = 0;
-      let used = 0;
-      for (const cp of column) {
-        if (wanted().length === 0 || (count !== undefined && stored >= count)) break;
-        await gotoNear(bot, cp, 2);
-        const chest = await bot.openContainer(bot.blockAt(cp)!);
-        used++;
-        try {
-          for (const it of wanted()) {
-            const amount = (itemName !== 'all' && count !== undefined) ? Math.min(count - stored, it.count) : it.count;
-            if (amount <= 0) break;
-            try {
-              await chest.deposit(it.type, null, amount);
-              stored += amount;
-            } catch (e) {
-              log('warn', `deposit failed (chest full?): ${e}`);
-              break;
-            }
+      try {
+        const items = bot.inventory.items().filter(i =>
+          itemName === 'all' ? !keep.some(k => i.name.includes(k)) : i.name === itemName);
+        for (const it of items) {
+          const amount = (itemName !== 'all' && count !== undefined) ? Math.min(count - stored, it.count) : it.count;
+          if (amount <= 0) break;
+          try {
+            await chest.deposit(it.type, null, amount);
+            stored += amount;
+          } catch (e) {
+            log('warn', `deposit failed: ${e}`);
+            break;
           }
-        } finally {
-          try { recordChest(cp, chest.containerItems()); } catch {}
-          chest.close();
         }
+      } finally {
+        try { recordChest(chestBlock.position, chest.containerItems()); } catch {}
+        chest.close();
       }
-      const left = wanted().length > 0 && (count === undefined || stored < count);
-      return factory.createResponse(`Stored ${stored} item(s) in ${used > 1 ? `${used} stacked chests` : 'the chest'} at (${chestBlock.position.x}, ${chestBlock.position.y}, ${chestBlock.position.z})${left ? '. The chests are full, so I kept the rest.' : ''}`);
+      return factory.createResponse(`Stored ${stored} item(s) in the chest at (${chestBlock.position.x}, ${chestBlock.position.y}, ${chestBlock.position.z})`);
     }
   );
 
@@ -204,16 +185,12 @@ export function registerExtraTools(factory: ToolFactory, getBot: () => mineflaye
       count: z.coerce.number().int().positive().optional().describe("How many (default: all)"),
       x: z.coerce.number().optional(), y: z.coerce.number().optional(), z: z.coerce.number().optional(),
       place: z.string().optional().describe("Named place, e.g. 'chest 1' (see save-place)"),
-      nearPlayer: z.boolean().optional().describe("Use the chest the player is standing on or next to"),
     },
-    async ({ itemName, count, x, y, z: zz, place, nearPlayer }: { itemName: string; count?: number; x?: number; y?: number; z?: number; place?: string; nearPlayer?: boolean }) => {
+    async ({ itemName, count, x, y, z: zz, place }: { itemName: string; count?: number; x?: number; y?: number; z?: number; place?: string }) => {
       const bot = getBot();
       let named: Vec3 | null = null;
-      if (nearPlayer) {
-        named = chestNearPlayer(bot);
-        if (!named) return factory.createResponse("I can't see a chest right next to you.");
-      } else if (place) {
-        named = resolvePlace(place, bot);
+      if (place) {
+        named = resolvePlace(place);
         if (!named) return factory.createResponse(`No place called "${place}". Use list-places.`);
       }
       const chestBlock = named
@@ -222,39 +199,22 @@ export function registerExtraTools(factory: ToolFactory, getBot: () => mineflaye
         ? bot.blockAt(new Vec3(x, y, zz))
         : findBlockByName(bot, ['chest', 'trapped_chest', 'barrel'], 32);
       if (!chestBlock) return factory.createResponse('No chest found nearby.');
-      // A named chest includes the chests stacked below it
-      const column = named ? chestColumn(bot, chestBlock.position) : [chestBlock.position.clone()];
-      let taken = 0;
-      const want = count ?? Infinity;
-      const seen = new Set<string>();
-      for (const cp of column) {
-        if (taken >= want) break;
-        await gotoNear(bot, cp, 2);
-        const chest = await bot.openContainer(bot.blockAt(cp)!);
-        try {
-          for (const i of chest.containerItems()) seen.add(i.name);
-          const exactHave = chest.containerItems().filter(i => i.name === itemName);
-          const matched = exactHave.length ? exactHave : chest.containerItems().filter(i => matchesItem(i.name, itemName));
-          const have = matched.filter(i => i.type === matched[0]?.type);
-          const total = have.reduce((sum, i) => sum + i.count, 0);
-          if (total === 0) continue;
-          const amount = Math.min(want - taken, total);
-          try {
-            await chest.withdraw(have[0].type, null, amount);
-            taken += amount;
-          } catch (e) {
-            log('warn', `withdraw failed (bag full?): ${e}`);
-            break;
-          }
-        } finally {
-          try { recordChest(cp, chest.containerItems()); } catch {}
-          chest.close();
+      await gotoNear(bot, chestBlock.position, 2);
+      const chest = await bot.openContainer(chestBlock);
+      try {
+        const have = chest.containerItems().filter(i => i.name === itemName);
+        const total = have.reduce((s, i) => s + i.count, 0);
+        if (total === 0) {
+          const what = [...new Set(chest.containerItems().map(i => i.name))].join(', ') || 'nothing';
+          return factory.createResponse(`No ${itemName} in that chest. It has: ${what}`);
         }
+        const amount = Math.min(count ?? total, total);
+        await chest.withdraw(have[0].type, null, amount);
+        return factory.createResponse(`Took ${amount} ${itemName} from the chest`);
+      } finally {
+        try { recordChest(chestBlock.position, chest.containerItems()); } catch {}
+        chest.close();
       }
-      if (taken === 0) {
-        return factory.createResponse(`No ${itemName} in ${column.length > 1 ? 'those chests' : 'that chest'}. ${column.length > 1 ? 'They have' : 'It has'}: ${[...seen].join(', ') || 'nothing'}`);
-      }
-      return factory.createResponse(`Took ${taken} ${itemName}`);
     }
   );
 
@@ -286,7 +246,6 @@ export function registerExtraTools(factory: ToolFactory, getBot: () => mineflaye
     {
       x: z.coerce.number().optional(), y: z.coerce.number().optional(), z: z.coerce.number().optional(),
       place: z.string().optional().describe("Named place, e.g. 'chest 1' (see save-place)"),
-      nearPlayer: z.boolean().optional().describe("Use the chest the player is standing on or next to"),
     },
     async ({ x, y, z: zz }: { x?: number; y?: number; z?: number }) => {
       const bot = getBot();

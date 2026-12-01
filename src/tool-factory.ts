@@ -18,12 +18,9 @@ export interface RegisteredTool {
 export class ToolFactory {
   /** All registered tools, so other parts of the server (e.g. the Qwen brain) can run them. */
   readonly registry = new Map<string, RegisteredTool>();
-  /**
-   * When another copy of this server already owns the bot (two copies would keep kicking each
-   * other out of the game), tool calls are forwarded to it at this URL instead.
-   */
+  /** If another copy of this server already runs the bot, forward tool calls to it (two copies kick each other out). */
   proxyUrl: string | null = null;
-  /** Called when the other copy has gone away, so this one can take over the bot. */
+  /** Called when that other copy has gone away, so this one can take over. */
   onProxyLost: (() => Promise<void>) | null = null;
 
   constructor(
@@ -48,7 +45,6 @@ export class ToolFactory {
           });
           return await res.json() as McpResponse;
         } catch {
-          // The copy that owned the bot is gone: take over and run it here
           if (this.onProxyLost) await this.onProxyLost();
           if (this.proxyUrl) {
             return { content: [{ type: "text", text: "The Minecraft bot isn't reachable right now." }], isError: true };

@@ -48,80 +48,12 @@ function save(): void {
   }
 }
 
-const NUMBER_WORDS: Record<string, string> = { one: '1', two: '2', three: '3', four: '4', five: '5', six: '6',
-  seven: '7', eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12', first: '1', second: '2', third: '3', fourth: '4' };
-/** "The Chest Three!" -> "chest 3", "chest3" -> "chest 3", "chest number 2" -> "chest 2" */
-const norm = (name: string) => name.toLowerCase()
-  .replace(/[^a-z0-9 ]+/g, ' ')
-  .replace(/\b(the|number|no)\b/g, ' ')
-  .replace(/\b([a-z]+)\b/g, w => NUMBER_WORDS[w] ?? w)
-  .replace(/([a-z])(\d)/g, '$1 $2')
-  .replace(/\s+/g, ' ')
-  .trim();
+const norm = (name: string) => name.trim().toLowerCase();
 const key = (p: { x: number; y: number; z: number }) => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
 
-
-/**
- * Which chest a sign labels: a wall sign stuck on the front of a chest (sorting walls),
- * else the chest directly below the sign, else the closest chest within 2 blocks.
- */
-function chestForSign(bot: mineflayer.Bot, sp: Vec3) {
-  const ids = containerIds(bot);
-  const sign = bot.blockAt(sp);
-  if (sign && sign.name.includes('wall')) {
-    const facing = String((sign.getProperties() as Record<string, unknown>).facing ?? '');
-    const back: Record<string, [number, number]> = { north: [0, 1], south: [0, -1], east: [-1, 0], west: [1, 0] };
-    const d = back[facing];
-    if (d) {
-      const behind = bot.blockAt(sp.offset(d[0], 0, d[1]));
-      if (behind && ids.includes(behind.type)) return behind;
-    }
-  }
-  const below = bot.blockAt(sp.offset(0, -1, 0));
-  if (below && ids.includes(below.type)) return below;
-  return bot.findBlock({ matching: ids, maxDistance: 2, point: sp });
-}
-
-export function resolvePlace(name: string, bot?: mineflayer.Bot): Vec3 | null {
-  const m = load();
-  const want = norm(name);
-  for (const [n, p] of Object.entries(m.places)) {
-    if (norm(n) === want) return new Vec3(p.x, p.y, p.z);
-  }
-  // Not saved yet: look for a sign with that text on or next to a chest, and remember it
-  if (bot) {
-    const signs = bot.findBlocks({ matching: signIds(bot), maxDistance: 48, count: 100 });
-    for (const sp of signs) {
-      if (norm(signText(bot.blockAt(sp)).replace(/ \/ /g, ' ')) !== want) continue;
-      const chest = chestForSign(bot, sp);
-      if (!chest) continue;
-      const c = chest.position;
-      m.places[want] = { x: c.x, y: c.y, z: c.z };
-      save();
-      return c.clone();
-    }
-  }
-  return null;
-}
-
-/** A labelled chest plus every chest stacked directly below it (a sign over a column of chests). */
-export function chestColumn(bot: mineflayer.Bot, top: Vec3): Vec3[] {
-  const ids = containerIds(bot);
-  const out = [top.clone()];
-  for (let i = 1; i <= 8; i++) {
-    const b = bot.blockAt(top.offset(0, -i, 0));
-    if (!b || !ids.includes(b.type)) break;
-    out.push(b.position.clone());
-  }
-  return out;
-}
-
-/** The chest nearest to the nearest player (for "I'm standing on/next to the chest"). */
-export function chestNearPlayer(bot: mineflayer.Bot): Vec3 | null {
-  const player = nearestPlayer(bot);
-  if (!player?.entity) return null;
-  const c = bot.findBlock({ matching: containerIds(bot), maxDistance: 4, point: player.entity.position });
-  return c ? c.position.clone() : null;
+export function resolvePlace(name: string): Vec3 | null {
+  const p = load().places[norm(name)];
+  return p ? new Vec3(p.x, p.y, p.z) : null;
 }
 
 function placeNameFor(pos: Vec3): string | null {
@@ -209,64 +141,6 @@ function signText(block: any): string {
 
 export function registerPlacesTools(factory: ToolFactory, getBot: () => mineflayer.Bot): void {
   factory.registerTool(
-    "sort-into-chests",
-    "Put items into the chests whose signs name them (e.g. a 'Dirt' sign = dirt chest, 'Cobblestone' or 'Cobble' = cobblestone, 'Iron' = raw_iron and iron_ingot). Keeps tools, torches and food. Anything without a matching chest stays in the bag.",
-    {},
-    async () => {
-      const bot = getBot();
-      const signs = bot.findBlocks({ matching: signIds(bot), maxDistance: 32, count: 100 });
-      const targets: { words: string[]; label: string; chest: Vec3 }[] = [];
-      for (const sp of signs) {
-        const text = signText(bot.blockAt(sp)).replace(/ \/ /g, ' ');
-        const chest = text ? chestForSign(bot, sp) : null;
-        if (!chest) continue;
-        const words = norm(text).split(' ').filter(w => w.length > 2 && !/^\d+$/.test(w) && w !== 'chest')
-          .map(w => w.replace(/s$/, '').replace(/^cobble$/, 'cobblestone'));
-        if (words.length) targets.push({ words, label: text, chest: chest.position.clone() });
-      }
-      if (targets.length === 0) return factory.createResponse('No signs on chests that name items.');
-      const keep = ['_pickaxe', '_shovel', '_axe', '_sword', '_hoe', 'shears', 'torch', 'bread', 'cooked_', 'apple'];
-      // group the bag by target chest
-      const plan = new Map<string, { chest: Vec3; label: string; items: string[] }>();
-      for (const it of bot.inventory.items()) {
-        if (keep.some(k => it.name.includes(k))) continue;
-        const parts = it.name.split('_');
-        const t = targets.find(tg => tg.words.every(w => parts.some(p => p.replace(/s$/, '') === w) || it.name === w));
-        if (!t) continue;
-        const k = `${t.chest.x},${t.chest.y},${t.chest.z}`;
-        if (!plan.has(k)) plan.set(k, { chest: t.chest, label: t.label, items: [] });
-        if (!plan.get(k)!.items.includes(it.name)) plan.get(k)!.items.push(it.name);
-      }
-      if (plan.size === 0) return factory.createResponse("Nothing in my bag matches any chest's sign.");
-      const lines: string[] = [];
-      for (const { chest, label, items } of plan.values()) {
-        let n = 0;
-        try {
-          // Fill the top chest, then the ones stacked below it
-          for (const cp of chestColumn(bot, chest)) {
-            if (!items.some(name => bot.inventory.items().some(i => i.name === name))) break;
-            await gotoNear(bot, cp, 2);
-            const c = await bot.openContainer(bot.blockAt(cp)!);
-            try {
-              for (const name of items) {
-                for (const it of bot.inventory.items().filter(i => i.name === name)) {
-                  try { await c.deposit(it.type, null, it.count); n += it.count; } catch { break; }
-                }
-              }
-              recordChest(cp, c.containerItems());
-            } finally { c.close(); }
-          }
-          const left = items.some(name => bot.inventory.items().some(i => i.name === name));
-          lines.push(`${label}: ${n} (${items.join(', ')})${left ? ' — chests full, kept the rest' : ''}`);
-        } catch (e) {
-          lines.push(`${label}: ${n} stored, then couldn't continue (${String(e).slice(0, 60)})`);
-        }
-      }
-      return factory.createResponse(`Sorted:\n${lines.join('\n')}`);
-    }
-  );
-
-  factory.registerTool(
     "read-signs",
     "Read the text on all signs within range (default 16 blocks).",
     { maxDistance: z.coerce.number().optional() },
@@ -293,7 +167,11 @@ export function registerPlacesTools(factory: ToolFactory, getBot: () => mineflay
       for (const sp of signs) {
         const text = signText(bot.blockAt(sp)).replace(/ \/ /g, ' ');
         if (!text) continue;
-        const chest = chestForSign(bot, sp);
+        // Sign directly above a chest wins; otherwise the closest chest within 2 blocks
+        const below = bot.blockAt(sp.offset(0, -1, 0));
+        const chest = (below && containerIds(bot).includes(below.type))
+          ? below
+          : bot.findBlock({ matching: containerIds(bot), maxDistance: 2, point: sp });
         if (!chest) continue;
         const p = chest.position;
         load().places[norm(text)] = { x: p.x, y: p.y, z: p.z };
@@ -362,7 +240,7 @@ export function registerPlacesTools(factory: ToolFactory, getBot: () => mineflay
     { name: z.string() },
     async ({ name }: { name: string }) => {
       const bot = getBot();
-      const pos = resolvePlace(name, bot);
+      const pos = resolvePlace(name);
       if (!pos) return factory.createResponse(`No place called "${name}". Use list-places.`);
       await gotoNear(bot, pos, 2, 120000);
       return factory.createResponse(`At "${norm(name)}"`);
@@ -377,7 +255,7 @@ export function registerPlacesTools(factory: ToolFactory, getBot: () => mineflay
       const bot = getBot();
       let targets: Vec3[];
       if (name) {
-        const pos = resolvePlace(name, bot);
+        const pos = resolvePlace(name);
         if (!pos) return factory.createResponse(`No place called "${name}".`);
         targets = [pos];
       } else {

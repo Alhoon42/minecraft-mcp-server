@@ -21,7 +21,6 @@ import { registerWorkTools } from './tools/work-tools.js';
 import { registerExtraTools } from './tools/extra-tools.js';
 import { registerPlacesTools } from './tools/places-tools.js';
 import { QwenBrain } from './qwen-brain.js';
-import { registerDefenceTools } from './tools/defense-tools.js';
 import * as http from 'http';
 
 setupStdioFiltering();
@@ -34,7 +33,7 @@ process.on('uncaughtException', (error) => {
   log('error', `Uncaught exception: ${error}`);
 });
 
-/** Try to own the local port. Only one copy of the server may run the bot (two would kick each other). */
+/** Try to own the local port. Only one copy of the server may run the bot (two would kick each other out). */
 function claimPort(port: number): Promise<http.Server | null> {
   return new Promise(resolve => {
     if (port <= 0) { resolve(null); return; }
@@ -64,7 +63,7 @@ async function main() {
   const isPrimary = config.brainPort <= 0 || owned !== null;
   if (isPrimary) {
     connection.connect();
-    // Keep him in the game: if he's been kicked or the world wasn't open yet, rejoin by himself
+    // Rejoin by himself if kicked or the world wasn't open yet
     setInterval(() => { connection.checkConnectionAndReconnect().catch(() => {}); }, 15000);
   } else {
     log('info', 'Another copy already runs the bot; forwarding commands to it.');
@@ -90,7 +89,6 @@ async function main() {
   registerWorkTools(factory, getBot);
   registerExtraTools(factory, getBot);
   registerPlacesTools(factory, getBot);
-  registerDefenceTools(factory, getBot);
 
   const startBrain = (srv: http.Server | undefined) => {
     brain = new QwenBrain(factory, () => connection.getBot(), {
