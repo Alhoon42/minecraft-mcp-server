@@ -275,11 +275,31 @@ function shouldKeep(name: string, keep: string[]): boolean {
   return keep.some(k => name.includes(k));
 }
 
+const JUNK = new Set(['cobblestone', 'cobbled_deepslate', 'deepslate', 'stone', 'dirt', 'gravel', 'netherrack', 'tuff',
+  'andesite', 'diorite', 'granite', 'calcite', 'moss_block', 'azalea', 'flowering_azalea', 'moss_carpet', 'clay_ball',
+  'smooth_basalt', 'sand', 'sandstone', 'dripstone_block', 'pointed_dripstone', 'rooted_dirt', 'hanging_roots', 'flint']);
+
+const PICK_TIER: Record<string, number> = { wooden_pickaxe: 0, golden_pickaxe: 0, stone_pickaxe: 1, iron_pickaxe: 2, diamond_pickaxe: 3, netherite_pickaxe: 4 };
+/** Best pickaxe tier he carries: -1 none, 0 wood/gold, 1 stone, 2 iron, 3 diamond, 4 netherite. */
+function bestPickTier(bot: mineflayer.Bot): number {
+  let best = -1;
+  for (const i of bot.inventory.items()) if (i.name in PICK_TIER) best = Math.max(best, PICK_TIER[i.name]);
+  return best;
+}
+/** Pickaxe tier needed: iron+ (2) for diamond/gold/redstone/emerald, stone+ (1) for iron/lapis/copper, any (0) otherwise. */
+function tierNeeded(names: string[]): number {
+  if (names.some(n => /diamond|gold|redstone|emerald/.test(n))) return 2;
+  if (names.some(n => /iron|lapis|copper/.test(n))) return 1;
+  if (names.some(n => /_log$/.test(n))) return -1;
+  return 0;
+}
+const TIER_NAME = ['a pickaxe', 'a stone pickaxe or better', 'an iron pickaxe or better'];
+
 async function tossJunk(bot: mineflayer.Bot, keep: string[]): Promise<number> {
   let tossed = 0;
   for (const item of bot.inventory.items()) {
     if (shouldKeep(item.name, keep)) continue;
-    if (['cobblestone', 'cobbled_deepslate', 'dirt', 'gravel', 'netherrack', 'tuff', 'andesite', 'diorite', 'granite'].includes(item.name)) {
+    if (JUNK.has(item.name)) {
       await bot.tossStack(item);
       tossed += item.count;
     }
@@ -995,6 +1015,23 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
       if (ids.length === 0) {
         return factory.createResponse(`Unknown block type: ${blockType}`);
       }
+      // Check he can actually do it before setting off
+      const need = tierNeeded(names);
+      if (bestPickTier(bot) < need) {
+        const msg = `I need ${TIER_NAME[need]} for that, and I haven't got one.`;
+        bot.chat(msg);
+        return factory.createResponse(msg);
+      }
+      // Make room first: a bag full of cobblestone means stopping straight away
+      if (bot.inventory.emptySlotCount() < 6) {
+        const n = await tossJunk(bot, DEFAULT_KEEP);
+        if (n > 0) bot.chat(`Dropped ${n} stone and dirt to make room.`);
+        if (bot.inventory.emptySlotCount() < 3) {
+          const msg = 'My bag is full of useful stuff. Empty it into a chest first.';
+          bot.chat(msg);
+          return factory.createResponse(msg);
+        }
+      }
       applyProtection(bot);
       const job = startJob(`mine-ore ${names.join('/')} x${target}`);
 
@@ -1038,6 +1075,11 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
                 await goHome(bot);
                 break;
               }
+            }
+            if (bestPickTier(bot) < need) {
+              job.message = `My last suitable pickaxe broke. I need ${TIER_NAME[Math.max(need, 0)]}.`;
+              bot.chat(job.message);
+              break;
             }
             job.message = `Mining ${bot.blockAt(pos)?.name} at (${pos.x}, ${pos.y}, ${pos.z})`;
             const res = await digOne(bot, pos, job, true, 90000);
