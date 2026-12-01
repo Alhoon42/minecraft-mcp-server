@@ -47,6 +47,29 @@ function isProtected(name: string): boolean {
   return protectedNames.has(name) || name.endsWith('_bed') || name.endsWith('_door');
 }
 
+
+// ---------- Stone-brick rings ----------
+// A block with stone bricks along all 4 directions on its own level (or on the level just above,
+// so the floor under a walled room counts too) is inside the player's base: never break or build
+// there. Levels further down are free to dig.
+const RING_REACH = 24;
+const isBrick = (n?: string) => !!n && n.endsWith('stone_bricks');
+function enclosedOnLevel(bot: mineflayer.Bot, pos: Vec3): boolean {
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    let hit = false;
+    for (let i = 1; i <= RING_REACH; i++) {
+      const b = bot.blockAt(pos.offset(dx * i, 0, dz * i));
+      if (!b) break;
+      if (isBrick(b.name)) { hit = true; break; }
+    }
+    if (!hit) return false;
+  }
+  return true;
+}
+export function insideBrickRing(bot: mineflayer.Bot, pos: Vec3): boolean {
+  return enclosedOnLevel(bot, pos) || enclosedOnLevel(bot, pos.offset(0, 1, 0));
+}
+
 export function applyProtection(bot: mineflayer.Bot): void {
   try {
     const mcData = minecraftData(bot.version);
@@ -59,6 +82,14 @@ export function applyProtection(bot: mineflayer.Bot): void {
     }
     // Only dig when asked: walking about never breaks blocks. Dig jobs allow it themselves.
     movements.canDig = false;
+    // Pathfinder must never break or place blocks inside a stone-brick ring either
+    if (!movements.__ringHook) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const inRing = (block: any) => (block?.position && insideBrickRing(bot, block.position)) ? Infinity : 0;
+      if (Array.isArray(movements.exclusionAreasBreak)) movements.exclusionAreasBreak.push(inRing);
+      if (Array.isArray(movements.exclusionAreasPlace)) movements.exclusionAreasPlace.push(inRing);
+      movements.__ringHook = true;
+    }
   } catch (e) {
     log('warn', `applyProtection failed: ${e}`);
   }
@@ -194,7 +225,7 @@ function dropBelow(bot: mineflayer.Bot, pos: Vec3): number {
 async function digOne(bot: mineflayer.Bot, pos: Vec3, job: JobState, allowDigPath: boolean): Promise<void> {
   const block = bot.blockAt(pos);
   if (!block || block.name === 'air' || block.name === 'cave_air' || block.name === 'void_air') return;
-  if (UNBREAKABLE.has(block.name) || DANGER.has(block.name) || isProtected(block.name)) {
+  if (UNBREAKABLE.has(block.name) || DANGER.has(block.name) || isProtected(block.name) || insideBrickRing(bot, pos)) {
     job.skipped++;
     return;
   }
