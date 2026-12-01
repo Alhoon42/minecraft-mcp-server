@@ -7,6 +7,7 @@ import minecraftData from 'minecraft-data';
 import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
 import { stopFollowing } from './extra-tools.js';
+import { isFighting } from './defense-tools.js';
 
 /*
  * Long-running "jobs" (dig-area, mine-ore) run in the background so the bot keeps
@@ -333,6 +334,7 @@ function dropBelow(bot: mineflayer.Bot, pos: Vec3): number {
 }
 
 async function digOne(bot: mineflayer.Bot, pos: Vec3, job: JobState, allowDigPath: boolean): Promise<void> {
+  while (isFighting() && !job.stopRequested) await sleep(300); // pause while fighting off a mob
   const block = bot.blockAt(pos);
   if (!block || block.name === 'air' || block.name === 'cave_air' || block.name === 'void_air') return;
   if (UNBREAKABLE.has(block.name) || DANGER.has(block.name) || isProtected(block.name)) {
