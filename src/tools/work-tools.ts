@@ -460,6 +460,7 @@ const ORE_LEVEL: Record<string, number> = {
 };
 const AIRISH = new Set(['air', 'cave_air', 'void_air', 'torch', 'wall_torch', 'short_grass', 'tall_grass']);
 const DIRS: [number, number][] = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // E, S, W, N
+const TUNNEL_LENGTH = 100;
 
 type StepResult = 'ok' | 'blocked' | 'danger';
 
@@ -614,42 +615,28 @@ async function mineTrip(bot: mineflayer.Bot, job: JobState, oreKind: string, ids
       job.message = `Digging stairs, now at Y ${cur.y}`;
       const r = await tunnelStep(bot, next, clear);
       if (r === 'ok') { route.push(next); turns = 0; await mineVisibleOre(bot, next, ids, job, target); }
-      else {
-        if (r === 'danger' && turns === 0) bot.chat('Lava or water ahead, turning.');
-        di++; if (++turns >= 4) { reason = 'boxed in on the way down'; break; }
-      }
+      else if (r === 'danger') { reason = 'lava or water on the way down'; break; }
+      else { di++; if (++turns >= 4) { reason = 'boxed in on the way down'; break; } }
       if (job.dug >= target) break;
     }
 
-    // ---- 2. Strip mine: 24 straight, step 3 sideways, 24 back, ... ----
-    const side = (di + 1) % 4;
-    let forward = di % 4;
-    let fruitless = 0;
-    while (!reason) {
-      const routeBefore = route.length;
-      for (const [len, d] of [[24, forward], [3, side]] as [number, number][]) {
-        let n = 0, blockedTimes = 0;
-        while (n < len) {
-          while (isFighting() && !job.stopRequested) await sleep(300);
-          reason = stopCheck(); if (reason) break;
-          const cur = bot.entity.position.floored();
-          const [dx, dz] = DIRS[d];
-          const next = cur.offset(dx, 0, dz);
-          job.message = `Strip mining at Y ${cur.y} (${job.dug}/${target})`;
-          const r = await tunnelStep(bot, next, [next, next.offset(0, 1, 0)]);
-          if (r !== 'ok') {
-            if (r === 'danger') bot.chat('Lava or water ahead, going round.');
-            if (++blockedTimes >= 2) break; // give up this leg, carry on with the next one
-            continue;
-          }
-          route.push(next); n++;
-          await mineVisibleOre(bot, next, ids, job, target);
-        }
-        if (reason) break;
+    // ---- 2. One straight tunnel, up to 100 blocks, taking ore he can see ----
+    if (!reason) {
+      const [dx, dz] = DIRS[di % 4];
+      let n = 0;
+      while (!reason && n < TUNNEL_LENGTH) {
+        while (isFighting() && !job.stopRequested) await sleep(300);
+        reason = stopCheck(); if (reason) break;
+        const cur = bot.entity.position.floored();
+        const next = cur.offset(dx, 0, dz);
+        job.message = `Tunnelling at Y ${cur.y}: ${n}/${TUNNEL_LENGTH} blocks, ${job.dug}/${target} ore`;
+        const r = await tunnelStep(bot, next, [next, next.offset(0, 1, 0)]);
+        if (r === 'danger') { reason = 'lava or water ahead'; break; }
+        if (r !== 'ok') { reason = 'something in the way I mustn\'t break'; break; }
+        route.push(next); n++;
+        await mineVisibleOre(bot, next, ids, job, target);
       }
-      forward = (forward + 2) % 4; // come back along the next strip
-      if (route.length === routeBefore) { if (++fruitless >= 3 && !reason) reason = 'boxed in, nowhere left to tunnel'; }
-      else fruitless = 0;
+      if (!reason) reason = `end of my ${TUNNEL_LENGTH}-block tunnel`;
     }
   } catch (e) {
     reason = `error: ${String(e).slice(0, 80)}`;
