@@ -7,7 +7,7 @@ import minecraftData from 'minecraft-data';
 import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
 import { coerceCoordinates } from './coordinate-utils.js';
-import { insideBrickRing } from './work-tools.js';
+import { insideBrickRing, noticeBase } from './work-tools.js';
 
 type FaceDirection = 'up' | 'down' | 'north' | 'south' | 'east' | 'west';
 const MAX_FIND_BLOCKS_COUNT = 256;
@@ -40,7 +40,8 @@ export function registerBlockTools(factory: ToolFactory, getBot: () => mineflaye
       }
 
       if (insideBrickRing(bot, placePos)) {
-        return factory.createResponse(`(${x}, ${y}, ${z}) is inside the stone-brick base, so I'm leaving it alone.`);
+        noticeBase(bot, placePos.floored());
+        return factory.createResponse(`(${x}, ${y}, ${z}) is part of the base (within 3 blocks of stone bricks or glass), so I'm leaving it alone.`);
       }
 
       const blockAtPos = bot.blockAt(placePos);
@@ -110,7 +111,8 @@ export function registerBlockTools(factory: ToolFactory, getBot: () => mineflaye
         return factory.createResponse(`No block found at position (${x}, ${y}, ${z})`);
       }
       if (insideBrickRing(bot, blockPos) || block.name.endsWith('stone_bricks')) {
-        return factory.createResponse(`(${x}, ${y}, ${z}) is part of the stone-brick base, so I'm leaving it alone.`);
+        noticeBase(bot, blockPos);
+        return factory.createResponse(`(${x}, ${y}, ${z}) is part of the base (within 3 blocks of stone bricks or glass), so I'm leaving it alone.`);
       }
 
       if (!bot.canDigBlock(block) || !bot.canSeeBlock(block)) {

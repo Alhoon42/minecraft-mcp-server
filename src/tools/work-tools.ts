@@ -66,8 +66,35 @@ function enclosedOnLevel(bot: mineflayer.Bot, pos: Vec3): boolean {
   }
   return true;
 }
+// Buffer: nothing within 3 blocks of stone bricks or glass is broken or built on (keeps the
+// floor and walls next to the base safe). Cached briefly because the pathfinder asks a lot.
+const BUFFER = 3;
+const nearCache = new Map<string, { v: boolean; t: number }>();
+function nearBaseBlocks(bot: mineflayer.Bot, pos: Vec3): boolean {
+  const key = `${pos.x},${pos.y},${pos.z}`;
+  const c = nearCache.get(key);
+  if (c && Date.now() - c.t < 10000) return c.v;
+  let v = false;
+  outer: for (let dx = -BUFFER; dx <= BUFFER; dx++) for (let dy = -BUFFER; dy <= BUFFER; dy++) for (let dz = -BUFFER; dz <= BUFFER; dz++) {
+    const n = bot.blockAt(pos.offset(dx, dy, dz))?.name;
+    if (n && (isBrick(n) || n.includes('glass'))) { v = true; break outer; }
+  }
+  if (nearCache.size > 20000) nearCache.clear();
+  nearCache.set(key, { v, t: Date.now() });
+  return v;
+}
+
+let lastBaseNotice = 0;
+/** Tell the player (at most every 30 s) that he left something alone because of the base. */
+export function noticeBase(bot: mineflayer.Bot, pos: Vec3): void {
+  if (Date.now() - lastBaseNotice < 30000) return;
+  lastBaseNotice = Date.now();
+  try { bot.chat(`Leaving (${pos.x}, ${pos.y}, ${pos.z}) alone: it's within ${BUFFER} blocks of the base (stone bricks or glass).`); } catch { /* ignore */ }
+}
+
+/** Part of the base: inside a stone-brick ring, or within 3 blocks of stone bricks or glass. */
 export function insideBrickRing(bot: mineflayer.Bot, pos: Vec3): boolean {
-  return enclosedOnLevel(bot, pos) || enclosedOnLevel(bot, pos.offset(0, 1, 0));
+  return nearBaseBlocks(bot, pos) || enclosedOnLevel(bot, pos) || enclosedOnLevel(bot, pos.offset(0, 1, 0));
 }
 
 export function applyProtection(bot: mineflayer.Bot): void {
@@ -225,8 +252,13 @@ function dropBelow(bot: mineflayer.Bot, pos: Vec3): number {
 async function digOne(bot: mineflayer.Bot, pos: Vec3, job: JobState, allowDigPath: boolean): Promise<void> {
   const block = bot.blockAt(pos);
   if (!block || block.name === 'air' || block.name === 'cave_air' || block.name === 'void_air') return;
-  if (UNBREAKABLE.has(block.name) || DANGER.has(block.name) || isProtected(block.name) || insideBrickRing(bot, pos)) {
+  if (UNBREAKABLE.has(block.name) || DANGER.has(block.name) || isProtected(block.name)) {
     job.skipped++;
+    return;
+  }
+  if (insideBrickRing(bot, pos)) {
+    job.skipped++;
+    noticeBase(bot, pos);
     return;
   }
   if (touchesDanger(bot, pos)) {
@@ -444,7 +476,11 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
           while (job.dug < target && !job.stopRequested && misses < 6) {
             // Leave alone anything in the base (stone-brick ring) or already given up on
             const found = bot.findBlocks({ point: bot.entity.position, matching: ids, maxDistance, count: 128 })
-              .filter(p => !skippedAt.has(`${p.x},${p.y},${p.z}`) && !insideBrickRing(bot, p));
+              .filter(p => {
+                if (skippedAt.has(`${p.x},${p.y},${p.z}`)) return false;
+                if (insideBrickRing(bot, p)) { noticeBase(bot, p); return false; }
+                return true;
+              });
             if (found.length === 0) {
               misses++;
               job.message = 'No more found nearby';
