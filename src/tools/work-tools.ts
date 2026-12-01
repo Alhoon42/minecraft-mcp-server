@@ -931,6 +931,11 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
         skip.some(s => s.x === x && s.z === zz && (s.y === undefined || s.y === y));
 
       applyProtection(bot);
+      if (bestPickTier(bot) < 0) {
+        const msg = "I need a pickaxe for that, and I haven't got one.";
+        bot.chat(msg);
+        return factory.createResponse(msg);
+      }
       const job = startJob(`dig-area (${minX},${minZ})-(${maxX},${maxZ}) Y${top}..${bottom}`);
 
       (async () => {
@@ -963,6 +968,12 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
                     await goHome(bot);
                     break;
                   }
+                }
+                if (bestPickTier(bot) < 0) {
+                  job.message = 'My last pickaxe broke. Give me another and tell me to carry on.';
+                  bot.chat(job.message);
+                  job.stopRequested = true;
+                  break;
                 }
                 job.message = `Digging Y${y}, row Z${zz}`;
                 if (await digOne(bot, pos, job, false) === 'lava') {
