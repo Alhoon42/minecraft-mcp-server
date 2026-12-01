@@ -125,6 +125,20 @@ export function applyProtection(bot: mineflayer.Bot): void {
     // Give the route planner longer, so long routes (e.g. via stairs) aren't cut short
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (bot.pathfinder as any).thinkTimeout = 15000;
+    // No straight-down shafts (the player falls down them): going down through solid ground
+    // happens diagonally, which leaves stairs. Dropping into an open hole is still fine.
+    if (!movements.__noDigDown && typeof movements.getMoveDown === 'function') {
+      const orig = movements.getMoveDown.bind(movements);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      movements.getMoveDown = (node: any, neighbors: any[]) => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const tmp: any[] = [];
+        orig(node, tmp);
+        for (const m of tmp) if (!m.toBreak || m.toBreak.length === 0) neighbors.push(m);
+      };
+      movements.__noDigDown = true;
+    }
+
     // Pathfinder must never break or place blocks inside a stone-brick ring either
     if (!movements.__ringHook) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
