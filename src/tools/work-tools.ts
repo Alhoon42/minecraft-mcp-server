@@ -258,7 +258,8 @@ export async function smartGoto(bot: mineflayer.Bot, target: Vec3, range: number
   try {
     const sameLevel = Math.abs(target.y - bot.entity.position.y) < 3;
     try {
-      await withTimeout(bot.pathfinder.goto(goal()), sameLevel ? ms : Math.min(ms, 20000), bot);
+      // Full time allowed: long walks up and down take a while. Stairs are only the fallback.
+      await withTimeout(bot.pathfinder.goto(goal()), ms, bot);
       return;
     } catch (e) {
       if (sameLevel) throw e;
