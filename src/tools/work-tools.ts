@@ -216,16 +216,30 @@ async function tossJunk(bot: mineflayer.Bot, keep: string[]): Promise<number> {
   return tossed;
 }
 
-async function collectNearbyDrops(bot: mineflayer.Bot, radius: number): Promise<void> {
+async function collectNearbyDrops(bot: mineflayer.Bot, radius: number, center?: Vec3): Promise<void> {
+  await sleep(350); // let the drop appear
+  const c = center ?? bot.entity.position;
   const drops = Object.values(bot.entities).filter(e =>
-    e && e.name === 'item' && e.position && e.position.distanceTo(bot.entity.position) <= radius
+    e && e.name === 'item' && e.position && e.position.distanceTo(c) <= radius
   );
-  for (const drop of drops.slice(0, 8)) {
-    try {
-      await withTimeout(bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 0)), 6000, bot);
-    } catch {
-      // ignore unreachable drops
+  // The drop usually sits in the little hole where the ore was. Only used during dig jobs,
+  // so allow digging a block to reach it (base rules still apply).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const movements: any = (bot.pathfinder as any).movements;
+  const prev = movements?.canDig;
+  if (movements) movements.canDig = true;
+  try {
+    for (const drop of drops.slice(0, 8)) {
+      if (!drop.isValid) continue;
+      try {
+        await withTimeout(bot.pathfinder.goto(new goals.GoalNear(drop.position.x, drop.position.y, drop.position.z, 1)), 8000, bot);
+        await sleep(200);
+      } catch {
+        // ignore unreachable drops
+      }
     }
+  } finally {
+    if (movements) movements.canDig = prev;
   }
 }
 
@@ -557,7 +571,7 @@ export function registerWorkTools(factory: ToolFactory, getBot: () => mineflayer
             await digOne(bot, pos, job, true);
             if (job.dug === before) { misses++; skippedAt.add(`${pos.x},${pos.y},${pos.z}`); }
             else misses = 0;
-            await collectNearbyDrops(bot, 5);
+            await collectNearbyDrops(bot, 6, pos);
           }
           if (job.dug >= target) {
             job.message = `Finished: mined ${job.dug}`;
