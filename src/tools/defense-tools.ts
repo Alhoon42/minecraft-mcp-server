@@ -47,16 +47,24 @@ function isHostile(e: any): boolean {
   return e.type === 'hostile' || FLEE.has(e.name) || ARCHERS.has(e.name) || ONLY_IF_CLOSE.has(e.name);
 }
 
-/** Work out who probably hit us: something very close, otherwise the nearest archer. */
+/** An arrow (or other projectile) right next to us = we were shot. */
+function shotRecently(bot: mineflayer.Bot): boolean {
+  const me = bot.entity.position;
+  return Object.values(bot.entities).some(e => e && e !== bot.entity && e.position &&
+    /arrow|trident|fireball|potion/.test(String(e.name)) && e.position.distanceTo(me) <= 3);
+}
+
+/** Work out who probably hit us: something very close, otherwise (if we were shot) the nearest archer. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function findAttacker(bot: mineflayer.Bot): any {
   const me = bot.entity.position;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const mobs = Object.values(bot.entities).filter((e: any) => e !== bot.entity && isHostile(e)) as any[];
   const close = mobs
-    .filter(e => e.position.distanceTo(me) <= 4.5)
+    .filter(e => e.position.distanceTo(me) <= 3.5)
     .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));
   if (close.length) return close[0];
+  if (!shotRecently(bot)) return null; // hurt by a fall, lava, suffocation etc. – nobody to fight
   const archers = mobs
     .filter(e => ARCHERS.has(e.name) && e.position.distanceTo(me) <= 32)
     .sort((a, b) => a.position.distanceTo(me) - b.position.distanceTo(me));

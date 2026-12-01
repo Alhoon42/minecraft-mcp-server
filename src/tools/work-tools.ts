@@ -197,6 +197,9 @@ export function applyProtection(bot: mineflayer.Bot): void {
       movements.__zoneHook = true;
     }
 
+    // Never take big drops (he fell three floors once): at most 3 blocks down
+    movements.maxDropDown = 3;
+
     // Rule: only dig when asked. Walking around (come here, go to bed, chests...) finds a
     // natural path. Dig jobs (dig-area, mine-ore, dig-stairs) switch digging on themselves.
     movements.canDig = false;
