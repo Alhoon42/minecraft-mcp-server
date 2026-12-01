@@ -288,6 +288,7 @@ async function digWayThere(bot: mineflayer.Bot, target: Vec3, range: number, ms:
       const step = d > 24 ? here.plus(target.minus(here).scaled(24 / d)).floored() : target;
       const last = step === target;
       await withTimeout(bot.pathfinder.goto(new goals.GoalNear(step.x, step.y, step.z, last ? range : 4)), 60000, bot);
+      if (bot.entity.position.distanceTo(here) < 1) throw new Error(`Stuck at ${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)}, can't dig a way through`);
     }
     if (bot.entity.position.distanceTo(target) > range + 2) throw new Error("Couldn't dig my way there");
   } finally {
@@ -306,7 +307,8 @@ export async function smartGoto(bot: mineflayer.Bot, target: Vec3, range: number
     try {
       // Full time allowed: long walks up and down take a while. Stairs are only the fallback.
       await withTimeout(bot.pathfinder.goto(goal()), ms, bot);
-      return;
+      if (arrived(bot, target, range)) return;
+      throw new Error(`Walk stopped short at ${fmt(bot.entity.position)}`);
     } catch (e) {
       if (sameLevel) throw e;
     }
@@ -327,13 +329,22 @@ export async function smartGoto(bot: mineflayer.Bot, target: Vec3, range: number
       await withTimeout(bot.pathfinder.goto(new goals.GoalNear(entry.x, entry.y + 1, entry.z, 1)), 30000, bot);
       await withTimeout(bot.pathfinder.goto(new goals.GoalNear(exit.x, exit.y + 1, exit.z, 1)), 45000, bot);
       await withTimeout(bot.pathfinder.goto(goal()), ms, bot);
+      if (!arrived(bot, target, range)) throw new Error('short');
     } catch {
       await digWayThere(bot, target, range, ms);
     }
+    if (!arrived(bot, target, range)) throw new Error(`Couldn't get there, I'm stuck at ${fmt(bot.entity.position)}`);
   } finally {
     if (movements) movements.canDig = prevDig;
   }
 }
+
+/** True only if he's really within reach of the target (the route planner can "finish" without moving). */
+export function arrived(bot: mineflayer.Bot, target: Vec3, range: number): boolean {
+  const c = target.offset(0.5, 0, 0.5);
+  return bot.entity.position.distanceTo(c) <= range + 1.5;
+}
+const fmt = (p: Vec3) => `${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)}`;
 
 async function withTimeout<T>(p: Promise<T>, ms: number, bot: mineflayer.Bot): Promise<T> {
   let id: ReturnType<typeof setTimeout> | null = null;

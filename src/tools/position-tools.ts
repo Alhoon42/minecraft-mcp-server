@@ -5,7 +5,7 @@ const { goals } = pathfinderPkg;
 import { Vec3 } from 'vec3';
 import { ToolFactory } from '../tool-factory.js';
 import { coerceCoordinates } from './coordinate-utils.js';
-import { smartGoto, applyProtection } from './work-tools.js';
+import { smartGoto, applyProtection, arrived } from './work-tools.js';
 
 type Direction = 'forward' | 'back' | 'left' | 'right';
 
@@ -64,7 +64,11 @@ export function registerPositionTools(factory: ToolFactory, getBot: () => minefl
         } else {
           await gotoPromise;
         }
-        return factory.createResponse(`Successfully moved to position near (${x}, ${y}, ${z})`);
+        const at = bot.entity.position;
+        if (!arrived(bot, new Vec3(x, y, z), range)) {
+          return factory.createResponse(`FAILED: didn't get there. Still at (${Math.floor(at.x)}, ${Math.floor(at.y)}, ${Math.floor(at.z)})`);
+        }
+        return factory.createResponse(`Arrived. Now at (${Math.floor(at.x)}, ${Math.floor(at.y)}, ${Math.floor(at.z)})`);
       } catch (error) {
         if (timedOut) {
           throw new Error(`Move timed out after ${timeoutMs}ms`);
