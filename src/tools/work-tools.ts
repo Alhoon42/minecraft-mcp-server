@@ -40,7 +40,8 @@ async function goHome(bot: mineflayer.Bot): Promise<void> {
 
 // Blocks the bot must never break (while digging jobs or while path-finding).
 const DEFAULT_PROTECTED = ['stone_bricks', 'chest', 'trapped_chest', 'barrel', 'furnace', 'blast_furnace', 'smoker',
-  'crafting_table', 'ladder', 'torch', 'wall_torch', 'glass', 'glass_pane', 'hopper', 'oak_door', 'spruce_door', 'birch_door'];
+  'crafting_table', 'ladder', 'torch', 'wall_torch', 'glass', 'glass_pane', 'hopper', 'oak_door', 'spruce_door', 'birch_door',
+  'polished_deepslate', 'polished_deepslate_stairs', 'polished_deepslate_slab', 'polished_deepslate_wall'];
 const protectedNames: Set<string> = new Set(DEFAULT_PROTECTED);
 
 function isProtected(name: string): boolean {
