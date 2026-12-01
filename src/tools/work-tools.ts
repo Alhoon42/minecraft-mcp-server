@@ -690,8 +690,9 @@ async function mineTrip(bot: mineflayer.Bot, job: JobState, oreKind: string, ids
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const mv: any = (bot.pathfinder as any).movements;
       if (mv) mv.canDig = false;
-      try { await withTimeout(bot.pathfinder.goto(new goals.GoalNear(entrance.x, entrance.y, entrance.z, 1)), 120000, bot); }
-      catch { reason = "couldn't walk to the mine entrance without breaking anything"; throw new Error(reason); }
+      // Walks if there's an open way, otherwise digs through (never near stone bricks/glass).
+      try { await smartGoto(bot, entrance, 1, 120000); }
+      catch (e) { reason = `couldn't get to the mine entrance (${e instanceof Error ? e.message : e})`; throw new Error(reason); }
     }
     homeRoute.push(entrance);
 
