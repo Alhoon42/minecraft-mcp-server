@@ -81,8 +81,10 @@ async function clearCell(bot, pos, opts) {
 }
 
 /** Put a block at pos (to stand on). Never in the base. True if there's now something solid there. */
-export async function placeAt(bot, pos, { allow = null } = {}) {
+export async function placeAt(bot, pos, { allow = null, depth = 0 } = {}) {
   if (isSolid(bot.blockAt(pos))) return true;
+  const here = bot.blockAt(pos);
+  if (!here || isLiquid(here) || isHot(here)) return false;
   if (!(allow && allow.has(key(pos))) && inBaseZone(bot, pos)) return false;
   const item = bot.inventory.items().find(i => FILLERS.includes(i.name));
   if (!item) return false;
@@ -95,6 +97,28 @@ export async function placeAt(bot, pos, { allow = null } = {}) {
     } catch { /* check below */ }
     await sleep(120);
     if (isSolid(bot.blockAt(pos))) return true;
+  }
+  // Nothing next to it to build against (open cave): first put in a block that IS next to
+  // something solid, nearest him, then build off that.
+  if (depth < 2) {
+    const me = bot.entity.position;
+    const around = [[1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, -1, 0]] // (never the space above: he needs to stand there)
+      .map(([dx, dy, dz]) => pos.offset(dx, dy, dz))
+      .filter(q => { const b = bot.blockAt(q); return b && isOpen(b) && !(Math.floor(me.x) === q.x && Math.floor(me.z) === q.z && q.y >= Math.floor(me.y) && q.y <= Math.floor(me.y) + 1); })
+      .sort((a, b) => a.distanceTo(me) - b.distanceTo(me));
+    for (const q of around.slice(0, 3)) {
+      if (await placeAt(bot, q, { allow, depth: depth + 1 })) {
+        const ref = bot.blockAt(q);
+        try {
+          const item2 = bot.inventory.items().find(i => FILLERS.includes(i.name));
+          if (!item2) return false;
+          await bot.equip(item2, 'hand');
+          await limit(bot.placeBlock(ref, new Vec3(pos.x - q.x, pos.y - q.y, pos.z - q.z)), 3000);
+        } catch { /* check below */ }
+        await sleep(120);
+        if (isSolid(bot.blockAt(pos))) return true;
+      }
+    }
   }
   return false;
 }
