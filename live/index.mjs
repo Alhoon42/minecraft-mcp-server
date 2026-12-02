@@ -10,7 +10,7 @@ import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, 
 import { digArea, collect, blockIdsFor } from './work.mjs';
 import { hasPickaxe, DIR_NAMES } from './tunnel.mjs';
 
-export const version = '3.2.0';
+export const version = '3.3.0';
 export const ownsMovements = true; // tells the shell not to fiddle with the route planner's settings
 
 let detach = null;     // undoes everything attached to the current bot
@@ -159,12 +159,13 @@ export const handlers = {
     return `Arrived. ${where(bot)}`;
   },
 
-  'mine-ore': async ({ blockType, target }) => {
+  'mine-ore': async ({ blockType, target, alsoMine }) => {
     const bot = need();
     const kind = oreKind(blockType);
     if (!kind) return `I mine these from the mine: ${oreKinds().join(', ')}. For other blocks (logs, sand, dirt...) use the collect command.`;
     const wanted = Math.max(1, Math.floor(Number(target) || 1));
-    const job = startJob(`mining trip: ${wanted} ${kind}`, j => mineTrip(bot, j, kind, wanted));
+    const extras = [...new Set((Array.isArray(alsoMine) ? alsoMine : []).map(oreKind).filter(k => k && k !== kind && k !== 'stone'))];
+    const job = startJob(`mining trip: ${wanted} ${kind}${extras.length ? ` (also taking ${extras.join(', ')})` : ''}`, j => mineTrip(bot, j, kind, wanted, extras));
     return `Started ${job.name}. Check with work-status.`;
   },
 

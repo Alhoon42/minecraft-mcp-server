@@ -343,10 +343,11 @@ function pickBranch(kind) {
 /**
  * A whole mining trip. Returns the message to report.
  */
-export async function mineTrip(bot, job, kind, wanted) {
+export async function mineTrip(bot, job, kind, wanted, extras = []) {
   const tok = job.tok;
   const m = getMine();
   const ids = oreIds(bot, kind);
+  if (kind !== 'stone') for (const k of extras) for (const id of oreIds(bot, k)) ids.add(id); // also taken when seen
   const drops = DROPS[kind] ?? [];
   const visited = new Set();
   let before = new Map();
