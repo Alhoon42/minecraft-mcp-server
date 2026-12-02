@@ -246,6 +246,18 @@ async function sideTrip(bot, from, ore, ids, ctx) {
   if (t.status === 'arrived' || t.steps > 0) {
     const sub = { ...ctx, route };
     await mineVein(bot, ids, sub, ore);
+    // while he's here: any other bits of the same ore close by (saves a whole extra tunnel)
+    for (let extra = 0; extra < 5 && !ctx.done(); extra++) {
+      const more = bot.findBlocks({ matching: [...ids], maxDistance: 7, count: 30 })
+        .filter(p => !ctx.visited.has(key(p)) && canBreak(bot, p) === 'ok' &&
+          // not ore the main tunnel will pass anyway
+          (sx !== 0 ? Math.abs(p.x - from.x) : Math.abs(p.z - from.z)) >= 4);
+      if (more.length === 0) break;
+      const o = more[0];
+      ctx.visited.add(key(o));
+      await tunnelToward(bot, new Vec3(o.x, o.y > feet(bot).y ? o.y - 1 : o.y, o.z), { maxSteps: 7, reach: 1, tok: ctx.tok, route });
+      await mineVein(bot, ids, sub, o);
+    }
     ctx.mined = sub.mined;
   }
   if (t.status !== 'arrived') note(`side tunnel stopped: ${t.status}${t.last ? ` at ${fmt(t.last.at)} (${t.last.detail})` : ''}`);
@@ -256,6 +268,64 @@ async function sideTrip(bot, from, ore, ids, ctx) {
     if (!atCell(bot, from)) await walkTo(bot, from, 5000, ctx.tok);
   }
   return t.status === 'danger' ? 'danger' : 'ok';
+}
+
+const pickCount = bot => bot.inventory.items().filter(i => i.name.endsWith('_pickaxe')).reduce((s, i) => s + i.count, 0);
+async function tool(name, args) {
+  const t = registry?.get?.(name);
+  if (!t) return { ok: false, text: `no ${name} tool` };
+  try {
+    const res = await t.run(args);
+    const text = res?.content?.[0]?.text ?? '';
+    return { ok: !res?.isError && !/^(Can't|Failed|Unknown|No )/.test(text) && !/needs a crafting table/.test(text), text };
+  } catch (e) { return { ok: false, text: String(e?.message ?? e) }; }
+}
+
+/**
+ * Get ready for a trip with what he's carrying: sticks from planks or logs, stone pickaxes from
+ * cobblestone (up to 3 pickaxes in the bag), torches from coal. Spare pickaxes are also taken
+ * from the drop-off chest if he has none. Returns notes about anything he couldn't sort out.
+ */
+export async function kitUp(bot, tok) {
+  const notes = [];
+  const count = names => countOf(bot, names);
+  const wantPicks = Math.max(0, 3 - pickCount(bot));
+  const wantTorch = count(['torch']) < 16 && count(['coal', 'charcoal']) > 0;
+  if (wantPicks === 0 && !wantTorch) return notes;
+  // sticks
+  const sticksNeeded = wantPicks * 2 + (wantTorch ? 4 : 0);
+  if (count(['stick']) < sticksNeeded) {
+    const log = bot.inventory.items().find(i => i.name.endsWith('_log') || i.name.endsWith('_stem'));
+    const planks = () => bot.inventory.items().filter(i => i.name.endsWith('_planks')).reduce((s, i) => s + i.count, 0);
+    if (planks() < 2 && log) await tool('craft', { item: log.name.replace(/^stripped_/, '').replace(/_(log|stem)$/, '_planks'), times: Math.min(log.count, 2) });
+    if (planks() >= 2) await tool('craft', { item: 'stick', times: Math.min(Math.floor(planks() / 2), Math.ceil((sticksNeeded - count(['stick'])) / 4)) });
+  }
+  tok?.check();
+  // pickaxes
+  const makePicks = Math.min(wantPicks, Math.floor(count(['stick']) / 2), Math.floor(count(['cobblestone']) / 3));
+  if (makePicks > 0) {
+    const r = await tool('craft', { item: 'stone_pickaxe', times: makePicks });
+    note(`kit: ${r.text}`);
+    if (!r.ok) notes.push(`couldn't make pickaxes (${r.text})`);
+  }
+  tok?.check();
+  if (pickCount(bot) === 0 && state.dropoff) {
+    const c = state.dropoff;
+    for (const name of ['diamond_pickaxe', 'iron_pickaxe', 'stone_pickaxe']) {
+      await tool('withdraw-from-chest', { itemName: name, count: 2, x: c.x, y: c.y, z: c.z });
+      if (pickCount(bot) > 0) { note(`kit: took ${name} from the chest`); break; }
+    }
+  }
+  if (pickCount(bot) === 0) notes.push('no pickaxe, and nothing to make one with (needs 2 sticks and 3 cobblestone)');
+  tok?.check();
+  // torches
+  if (count(['torch']) < 16 && count(['coal', 'charcoal']) > 0 && count(['stick']) > 0) {
+    const times = Math.min(8, count(['stick']), count(['coal', 'charcoal']));
+    const r = await tool('craft', { item: 'torch', times });
+    note(`kit: ${r.text}`);
+  }
+  if (count(['torch']) === 0) notes.push('no torches (needs sticks and coal), so the tunnels stay dark');
+  return notes;
 }
 
 function pickBranch(kind) {
@@ -278,13 +348,17 @@ export async function mineTrip(bot, job, kind, wanted) {
   const m = getMine();
   const ids = oreIds(bot, kind);
   const drops = DROPS[kind] ?? [];
-  const startCount = countOf(bot, drops);
-  const got = () => countOf(bot, drops) - startCount;
-  const ctx = { tok, mined: 0, route: [], done: () => got() >= wanted };
-  const before = new Map();
-  for (const i of bot.inventory.items()) before.set(i.name, (before.get(i.name) ?? 0) + i.count);
+  const visited = new Set();
+  let before = new Map();
 
-  if (!hasPickaxe(bot)) return "I haven't got a pickaxe.";
+  job.message = 'Getting kit together';
+  const kitNotes = await kitUp(bot, tok);
+  if (!hasPickaxe(bot)) return `Can't go mining: ${kitNotes.join('; ') || 'no pickaxe'}.`;
+  const baseCount = countOf(bot, drops); // (making torches may have used some coal)
+  const got = () => countOf(bot, drops) - baseCount;
+  job.live = () => `Got ${got()} of ${wanted} ${kind} so far.`;
+  const ctx = { tok, mined: 0, route: [], visited, done: () => got() >= wanted };
+  for (const i of bot.inventory.items()) before.set(i.name, (before.get(i.name) ?? 0) + i.count);
   const pick = pickBranch(kind);
   if (!pick) return `Every ${kind} tunnel I'm allowed is used up or blocked. Set a new mine entrance, or tell me to clear the blocked ones.`;
   saveMine();
@@ -341,7 +415,6 @@ export async function mineTrip(bot, job, kind, wanted) {
         if (!ok) reason = `couldn't walk along the old branch (at ${fmt(bot.entity.position)})`;
       }
       const startLen = branch.len;
-      const visited = new Set();
       let candidates = [];
       const alongOf = p => (bx !== 0 ? p.x : p.z);
       const acrossOf = p => (bx !== 0 ? p.z : p.x);
@@ -423,6 +496,7 @@ export async function mineTrip(bot, job, kind, wanted) {
     }
   }
 
+  if (!stopped && bot.health > 0 && !homeNote) { try { await kitUp(bot, tok); } catch { /* fine */ } }
   const gained = [];
   const gainedItems = [];
   const after = new Map();
@@ -455,7 +529,8 @@ export async function mineTrip(bot, job, kind, wanted) {
     if (stored > 0 && problem) homeNote += ' (Some of it went in.)';
   }
   const head = reason === 'done' ? `Got ${got()} ${kind}.` : `Stopped early: ${reason}. Got ${got()} of ${wanted} ${kind}.`;
-  return `${head} Brought back: ${haul}. ${side === 'R' ? 'Right' : 'Left'} branch at Y ${level} is now ${branch.len} blocks long.${homeNote} Now at ${fmt(bot.entity.position)}.`;
+  const kit = kitNotes.length ? ` Note: ${kitNotes.join('; ')}.` : '';
+  return `${head}${kit} Brought back: ${haul}. ${side === 'R' ? 'Right' : 'Left'} branch at Y ${level} is now ${branch.len} blocks long.${homeNote} Now at ${fmt(bot.entity.position)}.`;
 }
 
 export function mineInfo() {

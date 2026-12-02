@@ -59,5 +59,5 @@ export function statusText() {
   if (!current) return 'No job has been started.';
   const mins = Math.round((Date.now() - current.startedAt) / 60000);
   return `${current.running ? 'RUNNING' : 'NOT RUNNING'}: ${current.name} (${mins} min)\n` +
-    `Status: ${current.message}`;
+    `Status: ${current.message}${current.running && current.live ? `\n${current.live()}` : ''}`;
 }

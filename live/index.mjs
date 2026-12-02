@@ -10,7 +10,7 @@ import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, 
 import { digArea, collect, blockIdsFor } from './work.mjs';
 import { hasPickaxe, DIR_NAMES } from './tunnel.mjs';
 
-export const version = '3.1.1';
+export const version = '3.2.0';
 export const ownsMovements = true; // tells the shell not to fiddle with the route planner's settings
 
 let detach = null;     // undoes everything attached to the current bot
@@ -163,7 +163,6 @@ export const handlers = {
     const bot = need();
     const kind = oreKind(blockType);
     if (!kind) return `I mine these from the mine: ${oreKinds().join(', ')}. For other blocks (logs, sand, dirt...) use the collect command.`;
-    if (!hasPickaxe(bot)) return "He hasn't got a pickaxe.";
     const wanted = Math.max(1, Math.floor(Number(target) || 1));
     const job = startJob(`mining trip: ${wanted} ${kind}`, j => mineTrip(bot, j, kind, wanted));
     return `Started ${job.name}. Check with work-status.`;
