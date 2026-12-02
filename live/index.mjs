@@ -3,14 +3,14 @@ import { sleep, note, recentNotes, fmt, StopError } from './util.mjs';
 import { state, saveState, resetProtected, protectedNames, clearZoneCache, isOpen, isSolid, isLiquid, isProtectedName, inBaseZone } from './world.mjs';
 import { newToken, endToken, startJob, stopAll as stopJobs, isBusy as jobBusy, statusText, currentJob } from './jobs.mjs';
 import { setupMoves, useWalk, resetMoves, feet } from './move.mjs';
-import { travel as travelTo } from './nav.mjs';
+import { travel as travelTo, setExitHelper } from './nav.mjs';
 import { attachGuard, isFighting, hostileCount, nearestHostile, wearArmour } from './guard.mjs';
 import { loadTrail, saveTrail, record, breakTrail, trailSize, clearTrail } from './trail.mjs';
-import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, unblockBranches, closeBranch } from './mine.mjs';
+import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, unblockBranches, closeBranch, leaveMine } from './mine.mjs';
 import { digArea, collect, blockIdsFor } from './work.mjs';
 import { hasPickaxe, DIR_NAMES } from './tunnel.mjs';
 
-export const version = '3.3.0';
+export const version = '3.4.0';
 export const ownsMovements = true; // tells the shell not to fiddle with the route planner's settings
 
 let detach = null;     // undoes everything attached to the current bot
@@ -40,6 +40,7 @@ export async function start(ctx) {
   setDeps(ctx);
   loadTrail();
   loadMine();
+  setExitHelper(leaveMine);
   note(`live code ${version} started (${ctx.label ?? ''})`);
 }
 

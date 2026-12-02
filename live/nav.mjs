@@ -15,6 +15,10 @@ import { standable } from './world.mjs';
  * says exactly where he's stuck.
  */
 
+// The mine tells us how to get out of it (up its own stairs) instead of digging a new way up.
+let exitHelper = null;
+export function setExitHelper(fn) { exitHelper = fn; }
+
 const dist = (bot, t) => Math.hypot(bot.entity.position.x - (t.x + 0.5), bot.entity.position.y - t.y, bot.entity.position.z - (t.z + 0.5));
 
 /**
@@ -86,6 +90,10 @@ export async function travel(bot, target, { range = 1, ms = 180000, dig = true, 
   if (arrived(bot, target, range)) return;
   let triedTrail = false;
   let why = '';
+  if (exitHelper) {
+    try { await exitHelper(bot, target, tok); } catch (e) { if (e instanceof StopError) throw e; note(`mine exit: ${e?.message ?? e}`); }
+    if (arrived(bot, target, range)) return;
+  }
   for (let round = 0; round < 14 && left() > 0; round++) {
     tok?.check();
     const startDist = dist(bot, target);

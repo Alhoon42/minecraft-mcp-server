@@ -538,6 +538,40 @@ export async function mineTrip(bot, job, kind, wanted, extras = []) {
   return `${head}${kit} Brought back: ${haul}. ${side === 'R' ? 'Right' : 'Left'} branch at Y ${level} is now ${branch.len} blocks long.${homeNote} Now at ${fmt(bot.entity.position)}.`;
 }
 
+/**
+ * If he's down the mine and wants to be somewhere up top, go up his own stairs to the entrance
+ * (never dig a new way up). Returns true if he ended at the entrance.
+ */
+export async function leaveMine(bot, target, tok) {
+  const m = getMine();
+  const e = m.entrance;
+  const here = feet(bot);
+  if (here.y >= e.y - 2) return false;                 // not below the entrance
+  if (target.y < e.y - 2) return false;                // going somewhere inside the mine
+  if (Math.hypot(here.x - e.x, here.z - e.z) > 250) return false;
+  const stairs = [new Vec3(e.x, e.y, e.z), ...stairCells(m, LANDINGS[LANDINGS.length - 1]).map(c => c.pos)];
+  // only the part that's actually been dug
+  let last = 0;
+  for (let i = 1; i < stairs.length; i++) { if (standable(bot, stairs[i])) last = i; else break; }
+  if (last < 2) return false;
+  // nearest dug stair cell that's level with him or a little above (so the way to it is flat or up)
+  let best = -1, bestD = Infinity;
+  for (let i = 0; i <= last; i++) {
+    const c = stairs[i];
+    const d = Math.hypot(c.x - here.x, c.z - here.z) + Math.abs(c.y - here.y) * 2;
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  note(`leaving the mine by the stairs (joining them at ${fmt(stairs[best])})`);
+  if (!atCell(bot, stairs[best])) {
+    if (!(await walkTo(bot, stairs[best], 60000, tok))) {
+      const t = await tunnelToward(bot, stairs[best], { maxSteps: 40, reach: 0, tok });
+      if (!atCell(bot, stairs[best]) && t.status !== 'arrived') { note(`couldn't reach the stairs: ${t.status}`); return false; }
+    }
+  }
+  const ok = await followRoute(bot, stairs.slice(0, best + 1).reverse(), tok);
+  return ok;
+}
+
 export function mineInfo() {
   const m = getMine();
   const lines = [`Entrance (${m.entrance.x}, ${m.entrance.y}, ${m.entrance.z}), stairs go ${DIR_NAMES[m.dir]}.`];
