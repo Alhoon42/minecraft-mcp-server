@@ -237,7 +237,7 @@ export const commands = {
     const items = new Map();
     for (const i of bot.inventory.items()) items.set(i.name, (items.get(i.name) ?? 0) + i.count);
     return [
-      `${where(bot)} ${vitals(bot)} ${bot.time.isDay ? 'Day' : 'Night'}.`,
+      `${where(bot)} ${vitals(bot)} ${bot.time.isDay ? 'Day' : 'Night'} (clock ${bot.time.timeOfDay} of 24000; dark from about 12500).`,
       statusText(),
       `Monsters within 12 blocks: ${hostileCount(bot, 12)}${mob ? ` (nearest: ${mob.name}, ${Math.round(mob.position.distanceTo(bot.entity.position))} blocks)` : ''}.`,
       `Carrying: ${[...items].map(([n, c]) => `${c} ${n}`).join(', ') || 'nothing'}.`,
