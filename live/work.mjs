@@ -177,7 +177,7 @@ export async function collect(bot, job, ids, wanted, { atNight = false, maxDista
     // Leave in good time to be home before dark: sooner the further he is from where he started
     const tNow = bot.time?.timeOfDay;
     if (!atNight && typeof tNow === 'number' && tNow < 23000) {
-      const leaveBy = 12000 - 1500 - Math.round(me.distanceTo(start)) * 40; // 2 seconds a block, plus a margin
+      const leaveBy = 12500 - 6000 - Math.round(me.distanceTo(start)) * 10; // about five minutes before dark, a little earlier the further out he is
       if (tNow >= leaveBy) { reason = 'dusk is coming and I need to be home before dark'; break; }
     }
     const found = bot.findBlocks({ matching: [...ids], maxDistance, count: 200 })
