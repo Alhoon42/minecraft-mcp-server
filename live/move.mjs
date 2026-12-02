@@ -154,15 +154,30 @@ export async function walkTo(bot, cell, ms, tok) {
 /** Last resort for a single step: face the block and walk forward by hand. */
 export async function nudgeInto(bot, cell, tok) {
   tok?.check();
+  try { bot.pathfinder.setGoal(null); } catch { /* ignore */ }
+  try { bot.clearControlStates(); } catch { /* ignore */ }
+  const start = bot.entity.position.clone();
   try {
-    await bot.lookAt(cell.offset(0.5, 1.6, 0.5), true);
-    bot.setControlState('forward', true);
-    if (cell.y > bot.entity.position.y + 0.4) bot.setControlState('jump', true);
-    const until = Date.now() + 900;
-    while (Date.now() < until && !atCell(bot, cell)) await sleep(50);
+    // face the middle of the cell at eye height, walk forward, and tap jump while it's blocked
+    const until = Date.now() + 2000;
+    let n = 0;
+    while (Date.now() < until && !atCell(bot, cell)) {
+      tok?.check();
+      await bot.lookAt(cell.offset(0.5, 0.5 + 1.0, 0.5), true);
+      bot.setControlState('forward', true);
+      if (cell.y > bot.entity.position.y + 0.4 && n % 6 === 0) {
+        bot.setControlState('jump', true);
+        await sleep(150);
+        bot.setControlState('jump', false);
+      }
+      n++;
+      await sleep(100);
+    }
   } finally {
     try { bot.clearControlStates(); } catch { /* ignore */ }
   }
   await settle(bot);
-  return atCell(bot, cell);
+  const ok = atCell(bot, cell);
+  if (!ok) note(`nudge to ${cell.x},${cell.y},${cell.z} failed: from ${start.x.toFixed(2)},${start.y.toFixed(2)},${start.z.toFixed(2)} to ${bot.entity.position.x.toFixed(2)},${bot.entity.position.y.toFixed(2)},${bot.entity.position.z.toFixed(2)}`);
+  return ok;
 }
