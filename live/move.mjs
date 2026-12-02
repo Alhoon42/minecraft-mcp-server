@@ -23,6 +23,7 @@ function harden(bot, m) {
   m.exclusionAreasPlace = [zone];
   m.allow1by1towers = false;   // no pillaring up
   m.allowParkour = false;      // no risky jumps across gaps
+  m.liquidCost = 2000;         // water is a last resort: go round a lake if there is any way round
   m.maxDropDown = 3;           // never a drop that hurts
   m.infiniteLiquidDropdownDistance = false;
   m.dontCreateFlow = true;
