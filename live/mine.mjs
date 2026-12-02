@@ -264,7 +264,11 @@ async function sideTrip(bot, from, ore, ids, ctx) {
   // back to the branch the way he came
   if (!atCell(bot, from)) {
     const ok = await followRoute(bot, [...route].reverse(), ctx.tok);
-    if (!ok || !atCell(bot, from)) await travel(bot, from, { range: 0, ms: 60000, tok: ctx.tok });
+    if (!ok || !atCell(bot, from)) {
+      // near enough is fine (someone may be standing in the way): the next step sorts it out
+      try { await travel(bot, from, { range: 0, ms: 60000, tok: ctx.tok }); }
+      catch (e) { if (e instanceof StopError) throw e; note(`side tunnel return: ${e.message}`); }
+    }
     if (!atCell(bot, from)) await walkTo(bot, from, 5000, ctx.tok);
   }
   return t.status === 'danger' ? 'danger' : 'ok';
@@ -429,9 +433,8 @@ export async function mineTrip(bot, job, kind, wanted, extras = []) {
         job.message = `${side === 'R' ? 'Right' : 'Left'} branch at Y ${level}: ${n} blocks out, got ${got()}/${wanted}`;
         const r = await digStep(bot, cur, next, { tok });
         if (!r.ok) {
-          reason = r.why === 'danger' ? `lava or water ahead at ${fmt(r.at)}` : `branch stopped at ${fmt(r.at)}: ${r.why} (${r.detail})`;
-          branch.blocked = true;
-          branch.why = reason;
+          reason = r.why === 'danger' ? `lava or water ahead at ${fmt(r.at)}` : `main tunnel stopped at ${fmt(r.at)}: ${r.why} (${r.detail})`;
+          if (r.why !== 'move') { branch.blocked = true; branch.why = reason; } // couldn't walk in = try again next trip
           saveMine();
           break;
         }
