@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z, ZodError, ZodRawShape, ZodType } from "zod";
 import { BotConnection } from './bot-connection.js';
+import { liveHandler } from './live.js';
 
 type McpResponse = {
   content: { type: "text"; text: string }[];
@@ -33,7 +34,8 @@ export class ToolFactory {
     description: string,
     schema: Record<string, unknown>,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    executor: (args: any) => Promise<McpResponse>
+    executor: (args: any) => Promise<McpResponse>,
+    options: { noBot?: boolean } = {}
   ): void {
     const run = async (args: unknown): Promise<McpResponse> => {
       if (this.proxyUrl) {
@@ -51,19 +53,29 @@ export class ToolFactory {
           }
         }
       }
-      const connectionCheck = await this.connection.checkConnectionAndReconnect();
+      if (!options.noBot) {
+        const connectionCheck = await this.connection.checkConnectionAndReconnect();
 
-      if (!connectionCheck.connected) {
-        return {
-          content: [{ type: "text", text: connectionCheck.message! }],
-          isError: true
-        };
+        if (!connectionCheck.connected) {
+          return {
+            content: [{ type: "text", text: connectionCheck.message! }],
+            isError: true
+          };
+        }
       }
 
       try {
         const parsedArgs = this.shouldValidateSchema(schema)
           ? this.parseArgs(schema as ZodRawShape, args)
           : args;
+        // The live behaviour code replaces a built-in tool when it has one of the same name
+        const liveRun = liveHandler(name);
+        if (liveRun) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const out: any = await liveRun(parsedArgs);
+          if (out && typeof out === 'object' && Array.isArray(out.content)) return out as McpResponse;
+          return this.createResponse(typeof out === 'string' ? out : JSON.stringify(out ?? 'done'));
+        }
         return await executor(parsedArgs);
       } catch (error) {
         return this.createErrorResponse(error as Error);

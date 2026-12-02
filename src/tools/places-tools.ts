@@ -1,7 +1,5 @@
 import { z } from "zod";
 import mineflayer from 'mineflayer';
-import pathfinderPkg from 'mineflayer-pathfinder';
-const { goals } = pathfinderPkg;
 import { Vec3 } from 'vec3';
 import minecraftData from 'minecraft-data';
 import * as fs from 'fs';
@@ -9,7 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ToolFactory } from '../tool-factory.js';
 import { log } from '../logger.js';
-import { applyProtection } from './work-tools.js';
+import { smartGoto } from './work-tools.js';
 
 /*
  * Named places (e.g. "chest 1", "furnaces") and a memory of what is in each chest.
@@ -84,13 +82,7 @@ function describe(counts: Record<string, number>): string {
 }
 
 async function gotoNear(bot: mineflayer.Bot, pos: Vec3, range: number, ms = 60000): Promise<void> {
-  applyProtection(bot);
-  let id: ReturnType<typeof setTimeout> | null = null;
-  const p = bot.pathfinder.goto(new goals.GoalNear(pos.x, pos.y, pos.z, range));
-  const t = new Promise<never>((_, reject) => {
-    id = setTimeout(() => { bot.pathfinder.stop(); reject(new Error('Could not get there in time')); }, ms);
-  });
-  try { await Promise.race([p, t]); } finally { if (id) clearTimeout(id); p.catch(() => {}); }
+  await smartGoto(bot, pos, range, ms);
 }
 
 function containerIds(bot: mineflayer.Bot): number[] {

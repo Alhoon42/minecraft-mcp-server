@@ -261,6 +261,9 @@ ${buildToolList(this.factory)}`;
     server.on('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
       // POST /tool {"name","args"}: another copy of this server forwarding a tool call
       if (req.method === 'POST' && req.url?.startsWith('/tool')) {
+        if (req.headers.origin) { // web pages always send this; our own copies never do
+          res.writeHead(403); res.end(); return;
+        }
         let body = '';
         req.on('data', chunk => { body += chunk; });
         req.on('end', async () => {

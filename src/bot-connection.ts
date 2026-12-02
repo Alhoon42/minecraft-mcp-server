@@ -4,6 +4,7 @@ const { pathfinder, Movements } = pathfinderPkg;
 import minecraftData from 'minecraft-data';
 import { applyProtection, stopEverything, isJobRunning, smartGoto } from './tools/work-tools.js';
 import { attachDefence } from './tools/defense-tools.js';
+import { liveActive, liveOnBot } from './live.js';
 
 const SUPPORTED_MINECRAFT_VERSION = '1.21.11';
 
@@ -80,6 +81,7 @@ export class BotConnection {
       let sleepTry = 0;
       const nightTimer = setInterval(async () => {
         try {
+          if (liveActive()) return; // the live code looks after bedtime
           if (!bot.entity || bot.isSleeping || bot.time.isDay || isJobRunning()) return;
           if (Date.now() - sleepTry < 60000) return;
           sleepTry = Date.now();
@@ -93,12 +95,13 @@ export class BotConnection {
       bot.on('end', () => clearInterval(nightTimer));
       // If he dies, stop the job (don't carry on with an empty bag) and say where it happened
       bot.on('death', () => {
+        if (liveActive()) return; // the live code handles deaths
         const p = bot.entity?.position?.floored();
         stopEverything(bot);
         if (p) setTimeout(() => { try { bot.chat(`I died at ${p.x}, ${p.y}, ${p.z}. My stuff is there for 5 minutes.`); } catch { /* ignore */ } }, 1500);
       });
 
-      bot.chat('LLM-powered bot ready to receive instructions!');
+      liveOnBot(bot);
       this.callbacks.onLog('info', `Bot connected successfully. Username: ${this.config.username}, Server: ${this.config.host}:${this.config.port}`);
     });
 

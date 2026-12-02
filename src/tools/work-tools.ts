@@ -11,6 +11,7 @@ import { isFighting } from './defense-tools.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { getLive } from '../live.js';
 
 /*
  * Long-running "jobs" (dig-area, mine-ore) run in the background so the bot keeps
@@ -115,6 +116,7 @@ export function insideBrickRing(bot: mineflayer.Bot, pos: Vec3): boolean {
 }
 
 export function applyProtection(bot: mineflayer.Bot): void {
+  if (getLive()?.ownsMovements) return; // live code manages the route planner's settings
   try {
     const mcData = minecraftData(bot.version);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -161,10 +163,11 @@ const UNBREAKABLE = new Set(['bedrock', 'barrier', 'end_portal_frame', 'command_
 const DANGER = new Set(['lava', 'water']);
 const DEFAULT_KEEP = ['_pickaxe', '_shovel', '_axe', '_sword', '_hoe', 'shears', 'torch', 'bread', 'cooked_', 'apple'];
 
-export function isJobRunning(): boolean { return !!currentJob?.running; }
+export function isJobRunning(): boolean { return !!currentJob?.running || !!getLive()?.isBusy?.(); }
 
 /** Stop everything at once: job, walking, digging, following. */
 export function stopEverything(bot: mineflayer.Bot): void {
+  try { getLive()?.stopAll?.(bot); } catch { /* ignore */ }
   if (currentJob?.running) currentJob.stopRequested = true;
   stopFollowing();
   try { bot.pathfinder.stop(); } catch { /* ignore */ }
@@ -297,6 +300,9 @@ async function digWayThere(bot: mineflayer.Bot, target: Vec3, range: number, ms:
 }
 
 export async function smartGoto(bot: mineflayer.Bot, target: Vec3, range: number, ms = 60000): Promise<void> {
+  // The live behaviour code does the walking when it's loaded
+  const liveTravel = getLive()?.travel;
+  if (typeof liveTravel === 'function') { await liveTravel(bot, target, range, ms); return; }
   const goal = () => new goals.GoalNear(target.x, target.y, target.z, range);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const movements: any = (bot.pathfinder as any).movements;

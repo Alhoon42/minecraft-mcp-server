@@ -22,6 +22,12 @@ import { registerExtraTools } from './tools/extra-tools.js';
 import { registerPlacesTools } from './tools/places-tools.js';
 import { QwenBrain } from './qwen-brain.js';
 import * as http from 'http';
+import { z } from 'zod';
+import mineflayerPkg from 'mineflayer';
+import pathfinderPkg from 'mineflayer-pathfinder';
+import { Vec3 } from 'vec3';
+import minecraftData from 'minecraft-data';
+import { initLive, loadLocalLive, reloadLive, liveCommand, liveCommandNames, liveVersion, liveActive } from './live.js';
 
 setupStdioFiltering();
 
@@ -89,6 +95,56 @@ async function main() {
   registerWorkTools(factory, getBot);
   registerExtraTools(factory, getBot);
   registerPlacesTools(factory, getBot);
+
+  // ---- Live behaviour code (see live.ts): loaded now, and reloadable without a restart ----
+  initLive({
+    getBot: () => connection.getBot(),
+    deps: { mineflayer: mineflayerPkg, pathfinder: pathfinderPkg, Vec3, minecraftData, z },
+    log,
+    registry: factory.registry,
+    messageStore,
+  }, () => connection.getBot());
+
+  factory.registerTool(
+    "reload-code",
+    "Fetch the newest bot behaviour code from GitHub and switch to it straight away (no restart). Stops any running job.",
+    {},
+    async () => factory.createResponse(await reloadLive()),
+    { noBot: true }
+  );
+
+  factory.registerTool(
+    "run",
+    "Run a bot command by name (for commands that have no tool of their own yet). Use command 'help' to list them.",
+    {
+      command: z.string().describe("Command name, e.g. 'status', 'scan', 'collect', 'go-home'"),
+      args: z.record(z.unknown()).optional().describe("Arguments for the command"),
+    },
+    async ({ command, args }: { command: string; args?: Record<string, unknown> }) => {
+      if (command === 'help') {
+        return factory.createResponse(`Live code: ${liveVersion()}\nCommands: ${liveCommandNames().join(', ') || '(none)'}`);
+      }
+      if (command === 'version') return factory.createResponse(`Live code: ${liveVersion()}`);
+      const fn = liveCommand(command);
+      if (fn) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const out: any = await fn(args ?? {});
+        if (out && typeof out === 'object' && Array.isArray(out.content)) return out;
+        return factory.createResponse(typeof out === 'string' ? out : JSON.stringify(out ?? 'done'));
+      }
+      const tool = factory.registry.get(command);
+      if (tool) return tool.run(args ?? {});
+      return factory.createResponse(`No command called "${command}". Try command 'help'.`);
+    },
+    { noBot: true }
+  );
+
+  // Use the copy that came with this install; if that's missing, fetch it.
+  loadLocalLive().then(async () => {
+    if (!liveActive()) {
+      try { await reloadLive(); } catch (e) { log('warn', `live code fetch failed: ${e}`); }
+    }
+  }).catch(() => {});
 
   const startBrain = (srv: http.Server | undefined) => {
     brain = new QwenBrain(factory, () => connection.getBot(), {

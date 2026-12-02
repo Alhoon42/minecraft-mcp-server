@@ -2,6 +2,7 @@ import mineflayer from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 const { goals } = pathfinderPkg;
 import { log } from '../logger.js';
+import { liveActive } from '../live.js';
 
 /*
  * Simple self-defence: when he gets hurt and a hostile mob is right next to him (within 3.5
@@ -61,6 +62,7 @@ export function attachDefence(bot: mineflayer.Bot | null | undefined): void {
   bot.on('health', () => {
     const hurt = bot.health < last;
     last = bot.health;
+    if (liveActive()) return;
     if (!hurt || bot.health <= 0 || fighting) return;
     const mob = attackerNearby(bot);
     if (!mob) return; // hurt by a fall, lava etc.: nothing to fight
