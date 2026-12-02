@@ -188,7 +188,7 @@ export async function collect(bot, job, ids, wanted, { atNight = false, maxDista
     const outside = (bot.blockAt(p.offset(0, 1, 0))?.skyLight ?? 0) > 3 || (bot.blockAt(p.offset(1, 0, 0))?.skyLight ?? 0) > 3;
     if (outside && !bot.time.isDay && !atNight) { reason = "it's night and that's outside (too many monsters). Ask again in the morning, or tell me to go anyway"; break; }
     if (outside && hostileCount(bot, 16) >= 3) { reason = 'too many monsters about'; break; }
-    if (canBreak(bot, p) !== 'ok') { skip.add(key(p)); continue; }
+    { const cb = canBreak(bot, p); if (cb !== 'ok') { note(`collect: skipping ${fmt(p)}: ${cb}${cb === 'blocked' ? ` (${bot.blockAt(p)?.name})` : ''}`); skip.add(key(p)); continue; } }
     job.message = `Getting ${label}: ${broken}/${wanted} (at ${fmt(p)})`;
     if (tower.length && eyeDist(bot, p) > 4.4) await climbDown(bot, tower, tok);
     let ok = eyeDist(bot, p) <= 4.4;
@@ -202,9 +202,9 @@ export async function collect(bot, job, ids, wanted, { atNight = false, maxDista
         ok = await reach(bot, p, tok, false);
       }
     }
-    if (!ok) { skip.add(key(p)); continue; }
+    if (!ok) { note(`collect: skipping ${fmt(p)}: couldn't get within reach (I'm at ${fmt(bot.entity.position)}, ${eyeDist(bot, p).toFixed(1)} blocks off)`); skip.add(key(p)); continue; }
     if (await breakBlock(bot, p)) { broken++; await pickUpNear(bot, p.offset(0.5, 0, 0.5), 4, tok); }
-    else skip.add(key(p));
+    else { note(`collect: couldn't break ${fmt(p)}`); skip.add(key(p)); }
   }
   if (tower.length) await climbDown(bot, tower, tok);
   let back = '';
