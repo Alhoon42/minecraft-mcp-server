@@ -174,6 +174,12 @@ export async function collect(bot, job, ids, wanted, { atNight = false, maxDista
     if (bot.health <= 8) { reason = 'low health'; break; }
     if (bagFull(bot)) { reason = 'bag full'; break; }
     const me = bot.entity.position;
+    // Leave in good time to be home before dark: sooner the further he is from where he started
+    const tNow = bot.time?.timeOfDay;
+    if (!atNight && typeof tNow === 'number' && tNow < 23000) {
+      const leaveBy = 12000 - 1500 - Math.round(me.distanceTo(start)) * 40; // 2 seconds a block, plus a margin
+      if (tNow >= leaveBy) { reason = 'dusk is coming and I need to be home before dark'; break; }
+    }
     const found = bot.findBlocks({ matching: [...ids], maxDistance, count: 200 })
       .filter(p => !skip.has(key(p)) && !tower.some(t => key(t) === key(p)) && p.distanceTo(start) <= maxDistance + 8)
       .sort((p, q) => p.distanceTo(me) - q.distanceTo(me));
