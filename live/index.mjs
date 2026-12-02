@@ -6,11 +6,11 @@ import { setupMoves, useWalk, resetMoves, feet } from './move.mjs';
 import { travel as travelTo } from './nav.mjs';
 import { attachGuard, isFighting, hostileCount, nearestHostile, wearArmour } from './guard.mjs';
 import { loadTrail, saveTrail, record, breakTrail, trailSize, clearTrail } from './trail.mjs';
-import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, unblockBranches } from './mine.mjs';
+import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, unblockBranches, closeBranch } from './mine.mjs';
 import { digArea, collect, blockIdsFor } from './work.mjs';
 import { hasPickaxe, DIR_NAMES } from './tunnel.mjs';
 
-export const version = '3.1.0';
+export const version = '3.1.1';
 export const ownsMovements = true; // tells the shell not to fiddle with the route planner's settings
 
 let detach = null;     // undoes everything attached to the current bot
@@ -309,6 +309,11 @@ export const commands = {
   },
 
   'mine-info': async () => `${mineInfo()}\nDrop-off chest: ${state.dropoff ? `${state.dropoff.x}, ${state.dropoff.y}, ${state.dropoff.z}` : 'none'}`,
+  // Don't use the main tunnel going that way (e.g. there's a dangerous drop). { direction: 'east', level?: 16, reopen?: true }
+  'close-tunnel': async ({ direction, level, reopen } = {}) => {
+    if (!DIR_NAMES.includes(direction)) return `Which way? One of: ${DIR_NAMES.join(', ')}.`;
+    return `${closeBranch(direction, level, reopen !== true)}\n${mineInfo()}`;
+  },
   'unblock-mine': async () => { unblockBranches(); return `Blocked branches cleared.\n${mineInfo()}`; },
 
   'death-spot': async () => state.death ? `Last died at (${state.death.x}, ${state.death.y}, ${state.death.z}) at ${state.death.at}.` : "No death recorded.",

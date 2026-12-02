@@ -264,7 +264,7 @@ function pickBranch(kind) {
     const t = (mine.tunnels[level] ??= {});
     for (const side of ['R', 'L']) {
       const b = (t[side] ??= { len: 0, blocked: false });
-      if (!b.blocked && b.len < BRANCH_MAX) return { level, side, b };
+      if (!b.blocked && !b.closed && b.len < BRANCH_MAX) return { level, side, b };
     }
   }
   return null;
@@ -464,11 +464,27 @@ export function mineInfo() {
   for (const [level, t] of Object.entries(m.tunnels)) {
     for (const side of ['R', 'L']) {
       const b = t[side];
-      if (!b || (!b.len && !b.blocked)) continue;
-      lines.push(`Y ${level} ${side === 'R' ? 'right' : 'left'} branch: ${b.len} blocks${b.blocked ? `, blocked (${b.why ?? ''})` : ''}`);
+      if (!b || (!b.len && !b.blocked && !b.closed)) continue;
+      const compass = DIR_NAMES[(m.dir + (side === 'R' ? 1 : 3)) % 4];
+      lines.push(`Y ${level} main tunnel going ${compass}: ${b.len} blocks${b.closed ? ', closed by the player (not used)' : ''}${b.blocked ? `, blocked (${b.why ?? ''})` : ''}`);
     }
   }
   return lines.join('\n');
+}
+
+/** Close (or reopen) the main tunnel going a compass direction, on one level or all of them. */
+export function closeBranch(compass, level, closed = true) {
+  const m = getMine();
+  const side = ['R', 'L'].find(sd => DIR_NAMES[(m.dir + (sd === 'R' ? 1 : 3)) % 4] === compass);
+  if (!side) return `The main tunnels here go ${DIR_NAMES[(m.dir + 1) % 4]} and ${DIR_NAMES[(m.dir + 3) % 4]}, not ${compass}.`;
+  const levels = level === undefined || level === null ? LANDINGS : [Number(level)];
+  for (const lv of levels) {
+    const t = (m.tunnels[lv] ??= {});
+    const b = (t[side] ??= { len: 0, blocked: false });
+    b.closed = closed;
+  }
+  saveMine();
+  return `Main tunnel going ${compass} ${closed ? 'closed' : 'reopened'} on ${levels.length > 1 ? 'every level' : `Y ${levels[0]}`}.`;
 }
 
 export function unblockBranches() {
