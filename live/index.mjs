@@ -10,7 +10,7 @@ import { loadMine, getMine, setEntrance, mineTrip, oreKind, oreKinds, mineInfo, 
 import { digArea, collect, blockIdsFor } from './work.mjs';
 import { hasPickaxe, DIR_NAMES } from './tunnel.mjs';
 
-export const version = '3.0.0';
+export const version = '3.1.0';
 export const ownsMovements = true; // tells the shell not to fiddle with the route planner's settings
 
 let detach = null;     // undoes everything attached to the current bot
@@ -282,7 +282,33 @@ export const commands = {
     return `At the mine entrance. ${where(bot)}`;
   },
 
-  'mine-info': async () => mineInfo(),
+  // Where mining trips unload. With no coordinates: the chest the player is standing on or next to.
+  'set-dropoff': async ({ x, y, z, clear } = {}) => {
+    const bot = need();
+    if (clear) { state.dropoff = null; saveState(); return 'No drop-off chest now: he keeps what he mines until told.'; }
+    let pos = null;
+    if (x !== undefined && y !== undefined && z !== undefined) pos = new Vec3(Math.floor(x), Math.floor(y), Math.floor(z));
+    else {
+      const pl = Object.values(bot.players).find(p => p.entity && p.username !== bot.username);
+      if (!pl?.entity) return "I can't see you. Give me the chest's coordinates.";
+      const at = pl.entity.position.floored();
+      let best = null;
+      for (let dx = -2; dx <= 2; dx++) for (let dy = -2; dy <= 1; dy++) for (let dz = -2; dz <= 2; dz++) {
+        const p = at.offset(dx, dy, dz);
+        const n = bot.blockAt(p)?.name;
+        if (n !== 'chest' && n !== 'trapped_chest' && n !== 'barrel') continue;
+        const d = p.distanceTo(pl.entity.position);
+        if (!best || d < best.d) best = { p, d };
+      }
+      if (!best) return "There's no chest within 2 blocks of you.";
+      pos = best.p;
+    }
+    state.dropoff = { x: pos.x, y: pos.y, z: pos.z };
+    saveState();
+    return `Drop-off chest set at (${pos.x}, ${pos.y}, ${pos.z}). Mining trips will unload there.`;
+  },
+
+  'mine-info': async () => `${mineInfo()}\nDrop-off chest: ${state.dropoff ? `${state.dropoff.x}, ${state.dropoff.y}, ${state.dropoff.z}` : 'none'}`,
   'unblock-mine': async () => { unblockBranches(); return `Blocked branches cleared.\n${mineInfo()}`; },
 
   'death-spot': async () => state.death ? `Last died at (${state.death.x}, ${state.death.y}, ${state.death.z}) at ${state.death.at}.` : "No death recorded.",

@@ -1,4 +1,4 @@
-import { Vec3 } from './deps.mjs';
+import { Vec3, registry } from './deps.mjs';
 import { sleep, key, note, fmt, loadJson, saveJson, limit, StopError } from './util.mjs';
 import { canBreak, isSolid, isOpen, standable, state } from './world.mjs';
 import { feet, atCell, walkTo } from './move.mjs';
@@ -424,13 +424,36 @@ export async function mineTrip(bot, job, kind, wanted) {
   }
 
   const gained = [];
+  const gainedItems = [];
   const after = new Map();
   for (const i of bot.inventory.items()) after.set(i.name, (after.get(i.name) ?? 0) + i.count);
   for (const [name, n] of after) {
     const diff = n - (before.get(name) ?? 0);
-    if (diff > 0 && !JUNK.includes(name)) gained.push(`${diff} ${name}`);
+    if (diff > 0 && (!JUNK.includes(name) || (kind === 'stone' && drops.includes(name)))) { gained.push(`${diff} ${name}`); gainedItems.push([name, diff]); }
   }
-  const haul = kind === 'stone' ? `${got()} cobblestone` : (gained.join(', ') || 'nothing');
+  const haul = gained.join(', ') || 'nothing';
+
+  // ---- 5. Unload into the drop-off chest, if one is set ----
+  const chest = state.dropoff;
+  if (chest && !stopped && bot.health > 0 && !homeNote && gainedItems.length > 0) {
+    job.message = 'Taking it to the chest';
+    const put = registry?.get?.('deposit-to-chest');
+    let stored = 0;
+    let problem = '';
+    for (const [name, diff] of gainedItems) {
+      if (tok.stopped) break;
+      try {
+        const res = await put.run({ itemName: name, count: diff, x: chest.x, y: chest.y, z: chest.z });
+        const text = res?.content?.[0]?.text ?? '';
+        if (res?.isError) { problem = text; break; }
+        stored++;
+      } catch (e) { problem = String(e?.message ?? e); break; }
+    }
+    homeNote = problem
+      ? ` Couldn't put it in the chest at ${chest.x}, ${chest.y}, ${chest.z}: ${problem}`
+      : ` Put it all in the chest at ${chest.x}, ${chest.y}, ${chest.z}.`;
+    if (stored > 0 && problem) homeNote += ' (Some of it went in.)';
+  }
   const head = reason === 'done' ? `Got ${got()} ${kind}.` : `Stopped early: ${reason}. Got ${got()} of ${wanted} ${kind}.`;
   return `${head} Brought back: ${haul}. ${side === 'R' ? 'Right' : 'Left'} branch at Y ${level} is now ${branch.len} blocks long.${homeNote} Now at ${fmt(bot.entity.position)}.`;
 }
