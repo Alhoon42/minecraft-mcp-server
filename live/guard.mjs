@@ -97,8 +97,19 @@ function startFight(bot, mob, chase) {
 }
 
 /** Called a few times a second. */
+let surfacing = false;
 function tick(bot, walkOnly) {
-  if (!bot.entity || bot.health <= 0 || fighting || bot.isSleeping) return;
+  if (!bot.entity || bot.health <= 0 || bot.isSleeping) return;
+  // Running out of air under water: swim up (jump keeps him at the surface) until he can breathe
+  const air = bot.oxygenLevel;
+  if (typeof air === 'number' && bot.entity.isInWater && air < 17) {
+    if (!surfacing) { surfacing = true; note(`short of air at ${bot.entity.position.floored()}, swimming up`); try { bot.pathfinder.setGoal(null); } catch { /* ignore */ } }
+    bot.setControlState('jump', true);
+    bot.setControlState('forward', false);
+    return;
+  }
+  if (surfacing && (!bot.entity.isInWater || air >= 20)) { surfacing = false; try { bot.setControlState('jump', false); } catch { /* ignore */ } }
+  if (fighting) return;
   const creeper = mobsNear(bot, 4.5, e => e.name === 'creeper')[0];
   if (creeper) {
     fighting = true;
