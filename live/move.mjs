@@ -138,6 +138,16 @@ export async function walkTo(bot, cell, ms, tok) {
   await settle(bot);
   if (atCell(bot, cell)) return true;
   if (r !== 'ok') note(`walkTo ${cell.x},${cell.y},${cell.z}: ${r}`);
+  // The planner sometimes sits on a single open step (seen at -380,-50,-33). If the cell is
+  // right next door and open, face it and walk in by hand.
+  const p = bot.entity.position;
+  const dx = Math.abs(Math.floor(p.x) - cell.x), dz = Math.abs(Math.floor(p.z) - cell.z), dy = cell.y - p.y;
+  if (dx + dz === 1 && dy > -1.1 && dy < 1.1) {
+    const here = bot.blockAt(cell), above = bot.blockAt(cell.offset(0, 1, 0));
+    if (here && above && here.boundingBox !== 'block' && above.boundingBox !== 'block') {
+      if (await nudgeInto(bot, cell, tok)) { note('stepped in by hand'); return true; }
+    }
+  }
   return false;
 }
 
