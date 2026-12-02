@@ -496,6 +496,7 @@ export async function mineTrip(bot, job, kind, wanted) {
     }
   }
 
+  const finalGot = got();
   if (!stopped && bot.health > 0 && !homeNote) { try { await kitUp(bot, tok); } catch { /* fine */ } }
   const gained = [];
   const gainedItems = [];
@@ -528,7 +529,7 @@ export async function mineTrip(bot, job, kind, wanted) {
       : ` Put it all in the chest at ${chest.x}, ${chest.y}, ${chest.z}.`;
     if (stored > 0 && problem) homeNote += ' (Some of it went in.)';
   }
-  const head = reason === 'done' ? `Got ${got()} ${kind}.` : `Stopped early: ${reason}. Got ${got()} of ${wanted} ${kind}.`;
+  const head = reason === 'done' ? `Got ${finalGot} ${kind}.` : `Stopped early: ${reason}. Got ${finalGot} of ${wanted} ${kind}.`;
   const kit = kitNotes.length ? ` Note: ${kitNotes.join('; ')}.` : '';
   return `${head}${kit} Brought back: ${haul}. ${side === 'R' ? 'Right' : 'Left'} branch at Y ${level} is now ${branch.len} blocks long.${homeNote} Now at ${fmt(bot.entity.position)}.`;
 }
